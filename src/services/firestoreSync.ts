@@ -220,15 +220,27 @@ export async function recoverGuestFromFirestore(recoveryTokenHash: string): Prom
 export async function syncSubjectToFirestore(subject: Subject): Promise<void> {
   const path = `subjects/${subject.id}`;
   try {
-    await setDoc(doc(db, 'subjects', subject.id), {
-      id: subject.id,
-      code: subject.code,
-      name: subject.name,
-      isCompulsory: subject.isCompulsory,
-      isActive: subject.isActive,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const ref = doc(db, 'subjects', subject.id);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        code: subject.code,
+        name: subject.name,
+        isCompulsory: subject.isCompulsory,
+        isActive: subject.isActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: subject.id,
+        code: subject.code,
+        name: subject.name,
+        isCompulsory: subject.isCompulsory,
+        isActive: subject.isActive,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
@@ -241,16 +253,28 @@ export async function syncDepartmentToFirestore(
 ): Promise<void> {
   const deptPath = `departments/${dept.id}`;
   try {
+    const deptRef = doc(db, 'departments', dept.id);
+    const existingDept = await getDoc(deptRef);
     const batch = writeBatch(db);
-    batch.set(doc(db, 'departments', dept.id), {
-      id: dept.id,
-      name: dept.name,
-      faculty: dept.faculty,
-      ibassReference: dept.ibassReference,
-      isActive: dept.isActive,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (existingDept.exists()) {
+      batch.update(deptRef, {
+        name: dept.name,
+        faculty: dept.faculty,
+        ibassReference: dept.ibassReference,
+        isActive: dept.isActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(deptRef, {
+        id: dept.id,
+        name: dept.name,
+        faculty: dept.faculty,
+        ibassReference: dept.ibassReference,
+        isActive: dept.isActive,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
     batch.set(doc(db, 'department_subject_combinations', comb.id), {
       id: comb.id,
       departmentId: comb.departmentId,
@@ -270,23 +294,41 @@ export async function syncDepartmentToFirestore(
 export async function syncQuestionToFirestore(q: QuestionFull): Promise<void> {
   const qPath = `questions/${q.id}`;
   try {
+    const qRef = doc(db, 'questions', q.id);
+    const existingQ = await getDoc(qRef);
     const batch = writeBatch(db);
-    batch.set(doc(db, 'questions', q.id), {
-      id: q.id,
-      subjectId: q.subjectId,
-      topicId: q.topicId,
-      stem: q.stem,
-      optionA: q.optionA,
-      optionB: q.optionB,
-      optionC: q.optionC,
-      optionD: q.optionD,
-      imageUrl: q.imageUrl || '',
-      status: q.status,
-      isDemo: q.isDemo,
-      createdBy: q.createdBy || 'admin',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (existingQ.exists()) {
+      batch.update(qRef, {
+        subjectId: q.subjectId,
+        topicId: q.topicId,
+        stem: q.stem,
+        optionA: q.optionA,
+        optionB: q.optionB,
+        optionC: q.optionC,
+        optionD: q.optionD,
+        imageUrl: q.imageUrl || '',
+        status: q.status,
+        isDemo: q.isDemo,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(qRef, {
+        id: q.id,
+        subjectId: q.subjectId,
+        topicId: q.topicId,
+        stem: q.stem,
+        optionA: q.optionA,
+        optionB: q.optionB,
+        optionC: q.optionC,
+        optionD: q.optionD,
+        imageUrl: q.imageUrl || '',
+        status: q.status,
+        isDemo: q.isDemo,
+        createdBy: (q.createdBy || 'admin').slice(0, 128),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
     batch.set(doc(db, 'question_keys', q.id), {
       questionId: q.id,
       correctOption: q.correctOption,
@@ -324,14 +366,25 @@ export async function syncAdminRecordToFirestore(admin: AdministratorRecord): Pr
   const id = admin.email.toLowerCase();
   const path = `administrators/${id}`;
   try {
-    await setDoc(doc(db, 'administrators', id), {
-      email: id,
-      displayName: admin.displayName,
-      role: admin.role,
-      isActive: admin.isActive,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const ref = doc(db, 'administrators', id);
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        displayName: admin.displayName,
+        role: admin.role,
+        isActive: admin.isActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        email: id,
+        displayName: admin.displayName,
+        role: admin.role,
+        isActive: admin.isActive,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
@@ -357,14 +410,25 @@ export async function syncSystemSettingsToFirestore(settings: SystemSettings): P
 
 export async function syncTopicToFirestore(topic: Topic): Promise<void> {
   const path = `topics/${topic.id}`;
+  const safeName = topic.name.trim().length >= 2 ? topic.name.trim().slice(0, 140) : 'General';
   try {
-    await setDoc(doc(db, 'topics', topic.id), {
-      id: topic.id,
-      subjectId: topic.subjectId,
-      name: topic.name.slice(0, 140),
-      isActive: topic.isActive,
-      createdAt: serverTimestamp(),
-    });
+    const ref = doc(db, 'topics', topic.id);
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        subjectId: topic.subjectId,
+        name: safeName,
+        isActive: topic.isActive,
+      });
+    } else {
+      await setDoc(ref, {
+        id: topic.id,
+        subjectId: topic.subjectId,
+        name: safeName,
+        isActive: topic.isActive,
+        createdAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
     throw error;

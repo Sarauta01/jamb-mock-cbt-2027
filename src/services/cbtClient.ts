@@ -141,9 +141,19 @@ let cachedHasBackend: boolean | null = null;
 let backendProbePromise: Promise<boolean> | null = null;
 
 export async function isBackendAvailable(): Promise<boolean> {
-  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
-    cachedHasBackend = false;
-    return false;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    if (
+      host.endsWith('.github.io') ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.vercel.app') ||
+      host.endsWith('.web.app') ||
+      host.endsWith('.firebaseapp.com') ||
+      host.endsWith('.netlify.app')
+    ) {
+      cachedHasBackend = false;
+      return false;
+    }
   }
   if (cachedHasBackend !== null) return cachedHasBackend;
   if (backendProbePromise) return backendProbePromise;
@@ -930,14 +940,12 @@ function logStaticAdminAudit(
   }).catch(() => undefined);
 }
 
-export async function loadAdminOverviewData(token: string): Promise<AdminOverviewData> {
-  void flushPendingFirestoreSyncs().catch(() => undefined);
-
-  if (await isBackendAvailable()) {
-    return (await adminFetchServer(token, '/api/admin/overview')) as AdminOverviewData;
-  }
-
-  const admin = await verifyStaticAdmin();
+async function loadStaticAdminOverviewFromFirestore(admin: {
+  uid: string;
+  email: string;
+  role: AdminRole;
+  displayName: string;
+}): Promise<AdminOverviewData> {
   await flushPendingFirestoreSyncs().catch(() => undefined);
 
   const [
@@ -1120,6 +1128,78 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
     administrators: Array.from(adminMap.values()),
     auditLogs,
   };
+}
+
+export async function loadAdminOverviewData(token: string): Promise<AdminOverviewData> {
+  void flushPendingFirestoreSyncs().catch(() => undefined);
+
+  if (await isBackendAvailable()) {
+    const serverOverview = (await adminFetchServer(token, '/api/admin/overview')) as AdminOverviewData;
+    const serverQuestionIds = new Set(serverOverview.questions.map((q) => q.id));
+    const serverHiddenSeedCount = SEED_QUESTIONS.filter((s) => !serverQuestionIds.has(s.id)).length;
+
+    if (!auth.currentUser) {
+      return {
+        ...serverOverview,
+        hiddenSeedCount: serverHiddenSeedCount,
+      };
+    }
+
+    const fsOverview = await loadStaticAdminOverviewFromFirestore(serverOverview.admin).catch(() => null);
+    if (!fsOverview) {
+      return {
+        ...serverOverview,
+        hiddenSeedCount: serverHiddenSeedCount,
+      };
+    }
+
+    const mergedResults = mergeById(serverOverview.recentResults, fsOverview.recentResults).sort((a, b) =>
+      (b.examDateIso || '').localeCompare(a.examDateIso || ''),
+    );
+    const mergedAttempts = mergeById(serverOverview.recentAttempts || [], fsOverview.recentAttempts || []).sort(
+      (a, b) => b.startedAtMs - a.startedAtMs,
+    );
+    const mergedAuditLogs = mergeById(serverOverview.auditLogs, fsOverview.auditLogs).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || ''),
+    );
+
+    const uniqueGuests = new Set<string>();
+    for (const r of mergedResults) {
+      if (r.guestId) uniqueGuests.add(r.guestId);
+    }
+    for (const a of mergedAttempts) {
+      if (a.guestId) uniqueGuests.add(a.guestId);
+    }
+
+    return {
+      ...serverOverview,
+      stats: {
+        ...serverOverview.stats,
+        totalAttempts: Math.max(
+          serverOverview.stats.totalAttempts,
+          fsOverview.stats.totalAttempts,
+          mergedAttempts.length,
+        ),
+        submittedResults: Math.max(
+          serverOverview.stats.submittedResults,
+          fsOverview.stats.submittedResults,
+          mergedResults.length,
+        ),
+        totalGuestStudents: Math.max(
+          serverOverview.stats.totalGuestStudents,
+          fsOverview.stats.totalGuestStudents,
+          uniqueGuests.size,
+        ),
+      },
+      recentResults: mergedResults.slice(0, 100),
+      recentAttempts: mergedAttempts.slice(0, 50),
+      hiddenSeedCount: serverHiddenSeedCount,
+      auditLogs: mergedAuditLogs.slice(0, 100),
+    };
+  }
+
+  const admin = await verifyStaticAdmin();
+  return loadStaticAdminOverviewFromFirestore(admin);
 }
 
 export async function adminSaveDepartmentData(
@@ -1436,13 +1516,7 @@ async function deleteFirestoreQuestionDocsChunked(ids: string[]): Promise<void> 
   }
 }
 
-export async function adminDeleteQuestionData(token: string, id: string): Promise<void> {
-  if (await isBackendAvailable()) {
-    await adminFetchServer(token, `/api/admin/questions/${id}`, { method: 'DELETE' });
-    return;
-  }
-
-  const admin = await verifyStaticAdmin();
+async function applyDeleteQuestionToFirestore(id: string): Promise<void> {
   await Promise.all([
     deleteDoc(doc(db, 'questions', id)).catch(() => undefined),
     deleteDoc(doc(db, 'question_keys', id)).catch(() => undefined),
@@ -1457,6 +1531,17 @@ export async function adminDeleteQuestionData(token: string, id: string): Promis
       });
     }
   }
+}
+
+export async function adminDeleteQuestionData(token: string, id: string): Promise<void> {
+  if (await isBackendAvailable()) {
+    await adminFetchServer(token, `/api/admin/questions/${id}`, { method: 'DELETE' });
+    await applyDeleteQuestionToFirestore(id).catch(() => undefined);
+    return;
+  }
+
+  const admin = await verifyStaticAdmin();
+  await applyDeleteQuestionToFirestore(id);
 
   await logStaticAdminAudit(
     admin,
@@ -1467,18 +1552,11 @@ export async function adminDeleteQuestionData(token: string, id: string): Promis
   );
 }
 
-export async function adminBulkDeleteQuestionsData(
-  token: string,
-  params: { ids?: string[]; deleteAll?: boolean; subjectId?: string },
-): Promise<{ deletedCount: number }> {
-  if (await isBackendAvailable()) {
-    return (await adminFetchServer(token, '/api/admin/questions/bulk-delete', {
-      method: 'POST',
-      body: JSON.stringify(params),
-    })) as { deletedCount: number };
-  }
-
-  const admin = await verifyStaticAdmin();
+async function applyBulkDeleteToFirestore(params: {
+  ids?: string[];
+  deleteAll?: boolean;
+  subjectId?: string;
+}): Promise<number> {
   const scopeSubject = params.subjectId && params.subjectId !== 'all' ? params.subjectId : null;
   const [qSnap, bankState] = await Promise.all([
     getDocs(collection(db, 'questions')).catch(() => null),
@@ -1538,6 +1616,26 @@ export async function adminBulkDeleteQuestionsData(
     }
   }
 
+  return deletedCount;
+}
+
+export async function adminBulkDeleteQuestionsData(
+  token: string,
+  params: { ids?: string[]; deleteAll?: boolean; subjectId?: string },
+): Promise<{ deletedCount: number }> {
+  if (await isBackendAvailable()) {
+    const res = (await adminFetchServer(token, '/api/admin/questions/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })) as { deletedCount: number };
+    await applyBulkDeleteToFirestore(params).catch(() => undefined);
+    return res;
+  }
+
+  const admin = await verifyStaticAdmin();
+  const scopeSubject = params.subjectId && params.subjectId !== 'all' ? params.subjectId : null;
+  const deletedCount = await applyBulkDeleteToFirestore(params);
+
   await logStaticAdminAudit(
     admin,
     params.deleteAll ? 'DELETE_ALL_QUESTIONS' : 'BULK_DELETE_QUESTIONS',
@@ -1553,10 +1651,15 @@ export async function adminRestoreDemoQuestionsData(
   token: string,
 ): Promise<{ restoredCount: number }> {
   if (await isBackendAvailable()) {
-    return (await adminFetchServer(token, '/api/admin/questions/restore-demo', {
+    const res = (await adminFetchServer(token, '/api/admin/questions/restore-demo', {
       method: 'POST',
       body: JSON.stringify({}),
     })) as { restoredCount: number };
+    await syncQuestionBankStateToFirestore({
+      hideAllSeedQuestions: false,
+      hiddenSeedIds: [],
+    }).catch(() => undefined);
+    return res;
   }
 
   const admin = await verifyStaticAdmin();
@@ -1580,6 +1683,58 @@ export async function adminRestoreDemoQuestionsData(
   return { restoredCount };
 }
 
+async function syncBatchQuestionsToFirestore(questions: QuestionFull[]): Promise<void> {
+  if (questions.length === 0) return;
+  const qSnap = await getDocs(collection(db, 'questions')).catch(() => null);
+  const existingFsIds = new Set(qSnap ? qSnap.docs.map((d) => String(d.data().id || d.id)) : []);
+
+  for (let i = 0; i < questions.length; i += 150) {
+    const chunk = questions.slice(i, i + 150);
+    const batch = writeBatch(db);
+    for (const q of chunk) {
+      if (existingFsIds.has(q.id)) {
+        batch.update(doc(db, 'questions', q.id), {
+          subjectId: q.subjectId,
+          topicId: q.topicId,
+          stem: q.stem,
+          optionA: q.optionA,
+          optionB: q.optionB,
+          optionC: q.optionC,
+          optionD: q.optionD,
+          imageUrl: q.imageUrl || '',
+          status: q.status,
+          isDemo: q.isDemo,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(doc(db, 'questions', q.id), {
+          id: q.id,
+          subjectId: q.subjectId,
+          topicId: q.topicId,
+          stem: q.stem,
+          optionA: q.optionA,
+          optionB: q.optionB,
+          optionC: q.optionC,
+          optionD: q.optionD,
+          imageUrl: q.imageUrl || '',
+          status: q.status,
+          isDemo: q.isDemo,
+          createdBy: (q.createdBy || 'admin').slice(0, 128),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.set(doc(db, 'question_keys', q.id), {
+        questionId: q.id,
+        correctOption: q.correctOption,
+        explanation: q.explanation || '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+}
+
 export async function adminImportCsvData(
   token: string,
   csvText: string,
@@ -1593,7 +1748,7 @@ export async function adminImportCsvData(
   errors: { rowNumber: number; message: string }[];
 }> {
   if (await isBackendAvailable()) {
-    return (await adminFetchServer(token, '/api/admin/questions/import-csv', {
+    const res = (await adminFetchServer(token, '/api/admin/questions/import-csv', {
       method: 'POST',
       body: JSON.stringify({ csvText, isDemo, importMode }),
     })) as {
@@ -1601,8 +1756,23 @@ export async function adminImportCsvData(
       insertedCount?: number;
       updatedCount?: number;
       replacedCount?: number;
+      importedQuestions?: QuestionFull[];
       errors: { rowNumber: number; message: string }[];
     };
+
+    if (res.importedQuestions && res.importedQuestions.length > 0) {
+      if (importMode === 'replace_all') {
+        await applyBulkDeleteToFirestore({ deleteAll: true }).catch(() => undefined);
+      } else if (importMode === 'replace_subjects') {
+        const subjectIds = Array.from(new Set(res.importedQuestions.map((q) => q.subjectId)));
+        for (const subId of subjectIds) {
+          await applyBulkDeleteToFirestore({ deleteAll: true, subjectId: subId }).catch(() => undefined);
+        }
+      }
+      await syncBatchQuestionsToFirestore(res.importedQuestions).catch(() => undefined);
+    }
+
+    return res;
   }
 
   const admin = await verifyStaticAdmin();
@@ -1701,16 +1871,19 @@ export async function adminImportCsvData(
     const subId = subjectCodeToId[row.subjectCode.toUpperCase()];
     if (!subId) continue;
 
+    const safeTopicName = row.topicName.trim().length >= 2 ? row.topicName.trim().slice(0, 140) : 'General';
+    const candidateTopicId = sanitizeSlugId(`${subId}_${safeTopicName}`, 'top');
     let topic = knownTopics.find(
       (t) =>
-        t.subjectId === subId &&
-        (t.name.toLowerCase() === row.topicName.toLowerCase() || t.id === row.topicName),
+        t.id === candidateTopicId ||
+        (t.subjectId === subId &&
+          (t.name.toLowerCase() === safeTopicName.toLowerCase() || t.id === safeTopicName)),
     );
     if (!topic) {
       topic = {
-        id: sanitizeSlugId(`${subId}_${row.topicName}`, 'top'),
+        id: candidateTopicId,
         subjectId: subId,
-        name: row.topicName.slice(0, 140),
+        name: safeTopicName,
         isActive: true,
       };
       knownTopics.push(topic);
@@ -1753,7 +1926,7 @@ export async function adminImportCsvData(
         imageUrl: row.imageUrl,
         status: row.status,
         isDemo,
-        createdBy: admin.email,
+        createdBy: admin.email.slice(0, 128),
       },
       isFsUpdate,
     });
@@ -1794,7 +1967,7 @@ export async function adminImportCsvData(
           imageUrl: q.imageUrl || '',
           status: q.status,
           isDemo: q.isDemo,
-          createdBy: q.createdBy || admin.email,
+          createdBy: (q.createdBy || admin.email).slice(0, 128),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
