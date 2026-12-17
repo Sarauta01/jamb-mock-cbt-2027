@@ -1,0 +1,316 @@
+{
+  "entities": {
+    "Administrator": {
+      "title": "Administrator",
+      "description": "Authorized platform administrator with role-based permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "content_manager"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "role", "isActive", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "UTME examination subject such as Use of English, Mathematics, Biology, etc.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 16, "pattern": "^[A-Z0-9_]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "isCompulsory": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "isCompulsory", "isActive", "createdAt", "updatedAt"]
+    },
+    "Topic": {
+      "title": "Topic",
+      "description": "Syllabus topic linked to a specific UTME subject.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "subjectId", "name", "isActive", "createdAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "University department or intended programme based on JAMB IBASS requirements.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "faculty": { "type": "string", "maxLength": 120 },
+        "ibassReference": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "faculty", "ibassReference", "isActive", "createdAt", "updatedAt"]
+    },
+    "DepartmentSubjectCombination": {
+      "title": "DepartmentSubjectCombination",
+      "description": "Verified four-subject UTME combination for a department, always including Use of English.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "departmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "compulsorySubjectId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectIds": { "type": "array", "description": "Exactly 4 approved subject IDs starting with Use of English." },
+        "notes": { "type": "string", "maxLength": 400 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "departmentId", "compulsorySubjectId", "subjectIds", "isActive", "updatedAt"]
+    },
+    "QuestionPublic": {
+      "title": "QuestionPublic",
+      "description": "Public question stem and four options without answer key or explanation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topicId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "stem": { "type": "string", "maxLength": 2500 },
+        "optionA": { "type": "string", "maxLength": 800 },
+        "optionB": { "type": "string", "maxLength": 800 },
+        "optionC": { "type": "string", "maxLength": 800 },
+        "optionD": { "type": "string", "maxLength": 800 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["draft", "approved", "published", "archived"] },
+        "isDemo": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "subjectId", "topicId", "stem", "optionA", "optionB", "optionC", "optionD", "status", "isDemo", "createdAt", "updatedAt"]
+    },
+    "QuestionOption": {
+      "title": "QuestionOption",
+      "description": "Normalized option record for a question (A, B, C, or D) without revealing correctness.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "text": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "enum": ["draft", "approved", "published", "archived"] }
+      },
+      "required": ["id", "questionId", "label", "text", "status"]
+    },
+    "QuestionKey": {
+      "title": "QuestionKey",
+      "description": "Protected answer key and explanation accessible only to administrators.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "correctOption": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "explanation": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["questionId", "correctOption", "explanation", "updatedAt"]
+    },
+    "Examination": {
+      "title": "Examination",
+      "description": "Full UTME Mock examination template configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "mode": { "type": "string", "enum": ["FULL_UTME_MOCK"] },
+        "durationMinutes": { "type": "number" },
+        "englishQuestionCount": { "type": "number" },
+        "otherSubjectQuestionCount": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "mode", "durationMinutes", "englishQuestionCount", "otherSubjectQuestionCount", "totalQuestions", "isPublished", "updatedAt"]
+    },
+    "ExaminationAttempt": {
+      "title": "ExaminationAttempt",
+      "description": "Active or submitted guest UTME practice attempt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recoveryTokenHash": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 80 },
+        "departmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "departmentName": { "type": "string", "maxLength": 140 },
+        "examinationId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "expired"] },
+        "startedAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "submittedAtMs": { "type": "number" },
+        "durationMinutes": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "answeredCount": { "type": "number" },
+        "flaggedCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "guestId", "recoveryTokenHash", "studentName", "departmentId", "departmentName", "examinationId", "subjectIds", "status", "startedAtMs", "expiresAtMs", "durationMinutes", "totalQuestions", "updatedAt"]
+    },
+    "AttemptAnswer": {
+      "title": "AttemptAnswer",
+      "description": "Saved answer selection and flag state for a single question inside an attempt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attemptId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "selectedOption": { "type": "string", "enum": ["", "A", "B", "C", "D"] },
+        "isFlagged": { "type": "boolean" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "attemptId", "questionId", "selectedOption", "isFlagged", "updatedAtMs"]
+    },
+    "ExaminationResult": {
+      "title": "ExaminationResult",
+      "description": "Immutable practice result and question-by-question review record after submission.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attemptId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recoveryTokenHash": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 80 },
+        "departmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "departmentName": { "type": "string", "maxLength": 140 },
+        "examDateIso": { "type": "string", "maxLength": 40 },
+        "durationMinutes": { "type": "number" },
+        "timeSpentSeconds": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "correctAnswers": { "type": "number" },
+        "incorrectAnswers": { "type": "number" },
+        "unansweredQuestions": { "type": "number" },
+        "practiceScore": { "type": "number" },
+        "percentage": { "type": "number" },
+        "submissionReason": { "type": "string", "enum": ["manual", "time_expired"] },
+        "isPracticeOnly": { "type": "boolean" },
+        "reviewItems": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "attemptId", "guestId", "recoveryTokenHash", "studentName", "departmentId", "departmentName", "examDateIso", "durationMinutes", "timeSpentSeconds", "totalQuestions", "correctAnswers", "incorrectAnswers", "unansweredQuestions", "practiceScore", "percentage", "submissionReason", "isPracticeOnly", "createdAt"]
+    },
+    "GuestRecoveryToken": {
+      "title": "GuestRecoveryToken",
+      "description": "Hashed recovery record linking a guest recovery code to their practice attempt IDs.",
+      "type": "object",
+      "properties": {
+        "tokenHash": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 80 },
+        "departmentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "departmentName": { "type": "string", "maxLength": 140 },
+        "resultIds": { "type": "array" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["tokenHash", "guestId", "studentName", "departmentId", "departmentName", "resultIds", "createdAtMs", "updatedAtMs"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit trail entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "actorRole": { "type": "string", "enum": ["super_admin", "content_manager"] },
+        "action": { "type": "string", "maxLength": 100 },
+        "targetCollection": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorEmail", "actorRole", "action", "targetCollection", "targetId", "summary", "createdAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global platform configuration and privacy/retention settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platformName": { "type": "string", "maxLength": 120 },
+        "examYear": { "type": "number" },
+        "retentionDays": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "platformName", "examYear", "retentionDays", "isPublic", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/administrators/{adminId}": {
+      "schema": { "$ref": "#/entities/Administrator" },
+      "description": "Authorized administrators and role assignments."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "UTME subjects catalog."
+    },
+    "/topics/{topicId}": {
+      "schema": { "$ref": "#/entities/Topic" },
+      "description": "UTME syllabus topics."
+    },
+    "/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Configurable IBASS departments/programmes."
+    },
+    "/department_subject_combinations/{combinationId}": {
+      "schema": { "$ref": "#/entities/DepartmentSubjectCombination" },
+      "description": "Verified 4-subject combinations mapped to departments."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionPublic" },
+      "description": "Public question stems and options without correct answers."
+    },
+    "/question_options/{optionId}": {
+      "schema": { "$ref": "#/entities/QuestionOption" },
+      "description": "Normalized A/B/C/D options without correctness flags."
+    },
+    "/question_keys/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionKey" },
+      "description": "Protected answer keys and explanations readable only by admins."
+    },
+    "/examinations/{examId}": {
+      "schema": { "$ref": "#/entities/Examination" },
+      "description": "Full UTME Mock exam configurations."
+    },
+    "/examination_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExaminationAttempt" },
+      "description": "Guest examination attempts keyed by unguessable attemptId."
+    },
+    "/attempt_answers/{answerId}": {
+      "schema": { "$ref": "#/entities/AttemptAnswer" },
+      "description": "Saved answers for an active attempt."
+    },
+    "/examination_results/{resultId}": {
+      "schema": { "$ref": "#/entities/ExaminationResult" },
+      "description": "Immutable submitted practice results."
+    },
+    "/guest_recovery_tokens/{tokenHash}": {
+      "schema": { "$ref": "#/entities/GuestRecoveryToken" },
+      "description": "Hashed recovery tokens linking a student recovery code to their results."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Administrative action audit logs."
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "Global platform configuration."
+    }
+  }
+}

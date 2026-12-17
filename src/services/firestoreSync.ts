@@ -1,0 +1,360 @@
+import {
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase.ts';
+import type {
+  ActiveAttemptPayload,
+  AdministratorRecord,
+  AttemptAnswerState,
+  AuditLogEntry,
+  Department,
+  DepartmentSubjectCombination,
+  ExaminationConfig,
+  ExaminationResult,
+  GuestSessionResponse,
+  QuestionFull,
+  Subject,
+  SystemSettings,
+} from '../types/cbt.ts';
+
+function isPermissionDenied(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('Missing or insufficient permissions') || msg.includes('PERMISSION_DENIED');
+}
+
+export async function syncGuestRecoveryToFirestore(session: GuestSessionResponse): Promise<void> {
+  const path = `guest_recovery_tokens/${session.recoveryTokenHash}`;
+  const now = Date.now();
+  try {
+    await setDoc(doc(db, 'guest_recovery_tokens', session.recoveryTokenHash), {
+      tokenHash: session.recoveryTokenHash,
+      guestId: session.guestId,
+      studentName: session.studentName,
+      departmentId: session.department.id,
+      departmentName: session.department.name,
+      resultIds: [],
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+    throw error;
+  }
+}
+
+export async function syncAttemptStartToFirestore(attempt: ActiveAttemptPayload): Promise<void> {
+  const path = `examination_attempts/${attempt.attemptId}`;
+  try {
+    await setDoc(doc(db, 'examination_attempts', attempt.attemptId), {
+      id: attempt.attemptId,
+      guestId: attempt.guestId,
+      recoveryTokenHash: attempt.recoveryTokenHash,
+      studentName: attempt.studentName,
+      departmentId: attempt.departmentId,
+      departmentName: attempt.departmentName,
+      examinationId: attempt.examinationId,
+      subjectIds: attempt.subjects.map((s) => s.id),
+      status: 'in_progress',
+      startedAtMs: attempt.startedAtMs,
+      expiresAtMs: attempt.expiresAtMs,
+      durationMinutes: attempt.durationMinutes,
+      totalQuestions: attempt.totalQuestions,
+      answeredCount: 0,
+      flaggedCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+    throw error;
+  }
+}
+
+export async function syncAnswerToFirestore(
+  attemptId: string,
+  answer: AttemptAnswerState,
+): Promise<void> {
+  const answerId = `${attemptId}_${answer.questionId}`;
+  const path = `attempt_answers/${answerId}`;
+  try {
+    await setDoc(doc(db, 'attempt_answers', answerId), {
+      id: answerId,
+      attemptId,
+      questionId: answer.questionId,
+      selectedOption: answer.selectedOption,
+      isFlagged: answer.isFlagged,
+      updatedAtMs: answer.updatedAtMs,
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+    throw error;
+  }
+}
+
+export async function syncResultToFirestore(result: ExaminationResult): Promise<void> {
+  const resultPath = `examination_results/${result.id}`;
+  try {
+    await setDoc(doc(db, 'examination_results', result.id), {
+      id: result.id,
+      attemptId: result.attemptId,
+      guestId: result.guestId,
+      recoveryTokenHash: result.recoveryTokenHash,
+      studentName: result.studentName,
+      departmentId: result.departmentId,
+      departmentName: result.departmentName,
+      examDateIso: result.examDateIso,
+      durationMinutes: result.durationMinutes,
+      timeSpentSeconds: result.timeSpentSeconds,
+      totalQuestions: result.totalQuestions,
+      correctAnswers: result.correctAnswers,
+      incorrectAnswers: result.incorrectAnswers,
+      unansweredQuestions: result.unansweredQuestions,
+      practiceScore: result.practiceScore,
+      percentage: result.percentage,
+      submissionReason: result.submissionReason,
+      isPracticeOnly: true,
+      reviewItems: result.reviewItems.slice(0, 200),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) {
+      handleFirestoreError(error, OperationType.CREATE, resultPath);
+    }
+    throw error;
+  }
+
+  // Update attempt terminal status & recovery token resultIds list
+  const attemptPath = `examination_attempts/${result.attemptId}`;
+  try {
+    await updateDoc(doc(db, 'examination_attempts', result.attemptId), {
+      status: result.submissionReason === 'time_expired' ? 'expired' : 'submitted',
+      submittedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, attemptPath);
+    }
+  }
+
+  const tokenPath = `guest_recovery_tokens/${result.recoveryTokenHash}`;
+  try {
+    const snap = await getDoc(doc(db, 'guest_recovery_tokens', result.recoveryTokenHash));
+    if (snap.exists()) {
+      const prevIds = Array.isArray(snap.data().resultIds) ? (snap.data().resultIds as string[]) : [];
+      const nextIds = prevIds.includes(result.id) ? prevIds : [result.id, ...prevIds].slice(0, 50);
+      await updateDoc(doc(db, 'guest_recovery_tokens', result.recoveryTokenHash), {
+        resultIds: nextIds,
+        updatedAtMs: Date.now(),
+      });
+    }
+  } catch (error) {
+    if (isPermissionDenied(error)) {
+      handleFirestoreError(error, OperationType.UPDATE, tokenPath);
+    }
+  }
+}
+
+export async function recoverGuestFromFirestore(recoveryTokenHash: string): Promise<{
+  studentName: string;
+  departmentId: string;
+  departmentName: string;
+  guestId: string;
+  results: ExaminationResult[];
+} | null> {
+  const tokenPath = `guest_recovery_tokens/${recoveryTokenHash}`;
+  try {
+    const tokenSnap = await getDoc(doc(db, 'guest_recovery_tokens', recoveryTokenHash));
+    if (!tokenSnap.exists()) return null;
+    const data = tokenSnap.data();
+    const resultIds = Array.isArray(data.resultIds) ? (data.resultIds as string[]) : [];
+    const results: ExaminationResult[] = [];
+    for (const rid of resultIds.slice(0, 20)) {
+      const rSnap = await getDoc(doc(db, 'examination_results', rid));
+      if (rSnap.exists()) {
+        results.push(rSnap.data() as ExaminationResult);
+      }
+    }
+    return {
+      guestId: String(data.guestId || ''),
+      studentName: String(data.studentName || ''),
+      departmentId: String(data.departmentId || ''),
+      departmentName: String(data.departmentName || ''),
+      results,
+    };
+  } catch (error) {
+    if (isPermissionDenied(error)) {
+      handleFirestoreError(error, OperationType.GET, tokenPath);
+    }
+    return null;
+  }
+}
+
+// ------------------------------------------------------------------
+// Admin Firestore Persistence Helpers
+// ------------------------------------------------------------------
+export async function syncSubjectToFirestore(subject: Subject): Promise<void> {
+  const path = `subjects/${subject.id}`;
+  try {
+    await setDoc(doc(db, 'subjects', subject.id), {
+      id: subject.id,
+      code: subject.code,
+      name: subject.name,
+      isCompulsory: subject.isCompulsory,
+      isActive: subject.isActive,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function syncDepartmentToFirestore(
+  dept: Department,
+  comb: DepartmentSubjectCombination,
+): Promise<void> {
+  const deptPath = `departments/${dept.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'departments', dept.id), {
+      id: dept.id,
+      name: dept.name,
+      faculty: dept.faculty,
+      ibassReference: dept.ibassReference,
+      isActive: dept.isActive,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'department_subject_combinations', comb.id), {
+      id: comb.id,
+      departmentId: comb.departmentId,
+      compulsorySubjectId: comb.compulsorySubjectId,
+      subjectIds: comb.subjectIds,
+      notes: comb.notes || '',
+      isActive: comb.isActive,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, deptPath);
+    throw error;
+  }
+}
+
+export async function syncQuestionToFirestore(q: QuestionFull): Promise<void> {
+  const qPath = `questions/${q.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'questions', q.id), {
+      id: q.id,
+      subjectId: q.subjectId,
+      topicId: q.topicId,
+      stem: q.stem,
+      optionA: q.optionA,
+      optionB: q.optionB,
+      optionC: q.optionC,
+      optionD: q.optionD,
+      imageUrl: q.imageUrl || '',
+      status: q.status,
+      isDemo: q.isDemo,
+      createdBy: q.createdBy || 'admin',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'question_keys', q.id), {
+      questionId: q.id,
+      correctOption: q.correctOption,
+      explanation: q.explanation || '',
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, qPath);
+    throw error;
+  }
+}
+
+export async function syncExaminationToFirestore(exam: ExaminationConfig): Promise<void> {
+  const path = `examinations/${exam.id}`;
+  try {
+    await setDoc(doc(db, 'examinations', exam.id), {
+      id: exam.id,
+      title: exam.title,
+      mode: exam.mode,
+      durationMinutes: exam.durationMinutes,
+      englishQuestionCount: exam.englishQuestionCount,
+      otherSubjectQuestionCount: exam.otherSubjectQuestionCount,
+      totalQuestions: exam.totalQuestions,
+      isPublished: exam.isPublished,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function syncAdminRecordToFirestore(admin: AdministratorRecord): Promise<void> {
+  const id = admin.email.toLowerCase();
+  const path = `administrators/${id}`;
+  try {
+    await setDoc(doc(db, 'administrators', id), {
+      email: id,
+      displayName: admin.displayName,
+      role: admin.role,
+      isActive: admin.isActive,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function syncSystemSettingsToFirestore(settings: SystemSettings): Promise<void> {
+  const path = `system_settings/${settings.id}`;
+  try {
+    await setDoc(doc(db, 'system_settings', settings.id), {
+      id: settings.id,
+      platformName: settings.platformName,
+      examYear: settings.examYear,
+      retentionDays: settings.retentionDays,
+      isPublic: settings.isPublic,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function syncAuditLogToFirestore(entry: AuditLogEntry): Promise<void> {
+  const path = `audit_logs/${entry.id}`;
+  try {
+    await setDoc(doc(db, 'audit_logs', entry.id), {
+      id: entry.id,
+      actorEmail: entry.actorEmail,
+      actorRole: entry.actorRole,
+      action: entry.action,
+      targetCollection: entry.targetCollection,
+      targetId: entry.targetId,
+      summary: entry.summary,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}

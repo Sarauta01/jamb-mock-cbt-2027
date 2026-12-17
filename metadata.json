@@ -1,0 +1,6 @@
+{
+  "name": "NaijaPrep UTME 2027 CBT",
+  "description": "Free public JAMB 2027 UTME Computer-Based Test practice platform with verified IBASS subject combinations, server-timed full 180-question mocks, guest recovery codes, and administrator management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

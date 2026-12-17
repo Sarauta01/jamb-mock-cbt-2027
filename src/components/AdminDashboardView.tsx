@@ -1,0 +1,1501 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  CheckCircle2,
+  Download,
+  Eye,
+  FileUp,
+  LogOut,
+  Plus,
+  Printer,
+  Search,
+  Shield,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
+import { auth } from '../firebase.ts';
+import type {
+  AdministratorRecord,
+  AuditLogEntry,
+  Department,
+  DepartmentSubjectCombination,
+  ExaminationConfig,
+  ExaminationResult,
+  OptionLetter,
+  QuestionFull,
+  QuestionStatus,
+  Subject,
+  SystemSettings,
+  Topic,
+} from '../types/cbt.ts';
+import {
+  buildQuestionExportCsv,
+  generateQuestionImportTemplateCsv,
+  serializeCsv,
+} from '../utils/csv.ts';
+import {
+  adminAddSubjectData,
+  adminDeleteQuestionData,
+  adminImportCsvData,
+  adminSaveAdministratorData,
+  adminSaveDepartmentData,
+  adminSaveExamConfigData,
+  adminSaveQuestionData,
+  adminSaveSettingsData,
+  adminSearchReportsData,
+  adminToggleDepartmentData,
+  adminToggleSubjectData,
+  loadAdminOverviewData,
+  type AdminOverviewData,
+} from '../services/cbtClient.ts';
+
+type AdminTab =
+  | 'overview'
+  | 'departments'
+  | 'subjects'
+  | 'questions'
+  | 'examination'
+  | 'reports'
+  | 'security';
+
+interface AdminDashboardViewProps {
+  onCatalogUpdated: () => void;
+}
+
+function downloadTextFile(filename: string, content: string, mime = 'text/csv;charset=utf-8;') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalogUpdated }) => {
+  const [authReady, setAuthReady] = useState(false);
+  const [idToken, setIdToken] = useState<string | null>(null);
+  const [authError, setAuthError] = useState('');
+  const [loadingData, setLoadingData] = useState(false);
+  const [data, setData] = useState<AdminOverviewData | null>(null);
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Forms state
+  const [newDeptName, setNewDeptName] = useState('');
+  const [newDeptFaculty, setNewDeptFaculty] = useState('');
+  const [newDeptIbass, setNewDeptIbass] = useState('');
+  const [newDeptSubs, setNewDeptSubs] = useState<string[]>(['eng', 'mth', 'phy', 'chm']);
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
+
+  const [newSubCode, setNewSubCode] = useState('');
+  const [newSubName, setNewSubName] = useState('');
+
+  const [qFilterSubject, setQFilterSubject] = useState('all');
+  const [qFilterStatus, setQFilterStatus] = useState('all');
+  const [qSearch, setQSearch] = useState('');
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [qSubjectId, setQSubjectId] = useState('eng');
+  const [qTopicId, setQTopicId] = useState('top_eng_lexis');
+  const [qStem, setQStem] = useState('');
+  const [qOptA, setQOptA] = useState('');
+  const [qOptB, setQOptB] = useState('');
+  const [qOptC, setQOptC] = useState('');
+  const [qOptD, setQOptD] = useState('');
+  const [qCorrect, setQCorrect] = useState<OptionLetter>('A');
+  const [qExplanation, setQExplanation] = useState('');
+  const [qImageUrl, setQImageUrl] = useState('');
+  const [qStatus, setQStatus] = useState<QuestionStatus>('draft');
+  const [qIsDemo, setQIsDemo] = useState(false);
+  const [previewQuestion, setPreviewQuestion] = useState<QuestionFull | null>(null);
+  const [csvImportText, setCsvImportText] = useState('');
+  const [csvImportDemo, setCsvImportDemo] = useState(false);
+
+  const [examTitle, setExamTitle] = useState('');
+  const [examDuration, setExamDuration] = useState(120);
+  const [examEngCount, setExamEngCount] = useState(60);
+  const [examOtherCount, setExamOtherCount] = useState(40);
+  const [examPublished, setExamPublished] = useState(true);
+
+  const [reportSearch, setReportSearch] = useState('');
+  const [reports, setReports] = useState<ExaminationResult[]>([]);
+
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminRole, setNewAdminRole] = useState<'content_manager' | 'super_admin'>('content_manager');
+  const [retentionDays, setRetentionDays] = useState(90);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        const token = await user.getIdToken();
+        setIdToken(token);
+      } else {
+        setIdToken(null);
+        setData(null);
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const loadAdminOverview = async (token: string) => {
+    setLoadingData(true);
+    setAuthError('');
+    try {
+      const overview = await loadAdminOverviewData(token);
+      setData(overview);
+      setExamTitle(overview.examination.title);
+      setExamDuration(overview.examination.durationMinutes);
+      setExamEngCount(overview.examination.englishQuestionCount);
+      setExamOtherCount(overview.examination.otherSubjectQuestionCount);
+      setExamPublished(overview.examination.isPublished);
+      setRetentionDays(overview.systemSettings.retentionDays);
+      setReports(overview.recentResults);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to load administrator dashboard.');
+      setData(null);
+    } finally {
+      setLoadingData(false);
+    }
+  };
+
+  useEffect(() => {
+    if (authReady && idToken) {
+      void loadAdminOverview(idToken);
+    }
+  }, [authReady, idToken]);
+
+  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    try {
+      const provider = new GoogleAuthProvider();
+      const cred = await signInWithPopup(auth, provider);
+      const token = await cred.user.getIdToken();
+      setIdToken(token);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Sign-in was cancelled or failed.');
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setIdToken(null);
+    setData(null);
+  };
+
+  const showToast = (type: 'ok' | 'err', text: string) => {
+    setFeedback({ type, text });
+    window.setTimeout(() => setFeedback(null), 5000);
+  };
+
+  // Filtered Questions
+  const filteredQuestions = useMemo(() => {
+    if (!data) return [];
+    const search = qSearch.trim().toLowerCase();
+    return data.questions
+      .filter((q) => (qFilterSubject === 'all' ? true : q.subjectId === qFilterSubject))
+      .filter((q) => (qFilterStatus === 'all' ? true : q.status === qFilterStatus))
+      .filter((q) => (!search ? true : q.stem.toLowerCase().includes(search)))
+      .slice(0, 80);
+  }, [data, qFilterSubject, qFilterStatus, qSearch]);
+
+  const subjectTopics = useMemo(() => {
+    if (!data) return [];
+    return data.topics.filter((t) => t.subjectId === qSubjectId);
+  }, [data, qSubjectId]);
+
+  // Handlers
+  const handleSaveDepartment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!idToken) return;
+    try {
+      await adminSaveDepartmentData(idToken, editingDeptId, {
+        name: newDeptName,
+        faculty: newDeptFaculty,
+        ibassReference: newDeptIbass,
+        subjectIds: newDeptSubs,
+        isActive: true,
+      });
+      setNewDeptName('');
+      setNewDeptFaculty('');
+      setNewDeptIbass('');
+      setEditingDeptId(null);
+      showToast('ok', editingDeptId ? 'Department updated.' : 'Department and IBASS combination created.');
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to save department.');
+    }
+  };
+
+  const handleToggleDepartment = async (dept: Department) => {
+    if (!idToken) return;
+    try {
+      await adminToggleDepartmentData(idToken, dept);
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to toggle department.');
+    }
+  };
+
+  const handleAddSubject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!idToken) return;
+    try {
+      await adminAddSubjectData(idToken, { code: newSubCode, name: newSubName });
+      setNewSubCode('');
+      setNewSubName('');
+      showToast('ok', 'Subject added successfully.');
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to add subject.');
+    }
+  };
+
+  const handleToggleSubject = async (sub: Subject) => {
+    if (!idToken) return;
+    try {
+      await adminToggleSubjectData(idToken, sub);
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to update subject.');
+    }
+  };
+
+  const handleSaveQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!idToken) return;
+    try {
+      await adminSaveQuestionData(idToken, editingQuestionId, {
+        subjectId: qSubjectId,
+        topicId: qTopicId || subjectTopics[0]?.id || 'top_eng_lexis',
+        stem: qStem,
+        optionA: qOptA,
+        optionB: qOptB,
+        optionC: qOptC,
+        optionD: qOptD,
+        correctOption: qCorrect,
+        explanation: qExplanation,
+        imageUrl: qImageUrl,
+        status: qStatus,
+        isDemo: qIsDemo,
+      });
+      setEditingQuestionId(null);
+      setQStem('');
+      setQOptA('');
+      setQOptB('');
+      setQOptC('');
+      setQOptD('');
+      setQExplanation('');
+      setQImageUrl('');
+      showToast('ok', editingQuestionId ? 'Question updated.' : 'Question saved to bank.');
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Could not save question.');
+    }
+  };
+
+  const handleDeleteQuestion = async (id: string) => {
+    if (!idToken) return;
+    try {
+      await adminDeleteQuestionData(idToken, id);
+      showToast('ok', 'Question deleted.');
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Delete failed.');
+    }
+  };
+
+  const handleImportCsv = async () => {
+    if (!idToken) return;
+    try {
+      const res = await adminImportCsvData(idToken, csvImportText, csvImportDemo);
+      setCsvImportText('');
+      showToast(
+        'ok',
+        `Imported ${res.importedCount} questions.${res.errors?.length ? ` (${res.errors.length} skipped)` : ''}`,
+      );
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'CSV import failed.');
+    }
+  };
+
+  const handleSaveExamConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!idToken) return;
+    try {
+      await adminSaveExamConfigData(idToken, {
+        title: examTitle,
+        durationMinutes: examDuration,
+        englishQuestionCount: examEngCount,
+        otherSubjectQuestionCount: examOtherCount,
+        isPublished: examPublished,
+      });
+      showToast('ok', 'Examination configuration saved.');
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to save exam config.');
+    }
+  };
+
+  const handleSearchReports = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!idToken) return;
+    try {
+      const found = await adminSearchReportsData(idToken, reportSearch);
+      setReports(found);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Search failed.');
+    }
+  };
+
+  const handleExportResultsCsv = () => {
+    const csv = serializeCsv(
+      ['Result ID', 'Student Name', 'Department', 'Exam Date', 'Score', 'Total', 'Percentage', 'Correct', 'Incorrect', 'Unanswered', 'Reason'],
+      reports.map((r) => [
+        r.id,
+        r.studentName,
+        r.departmentName,
+        r.examDateIso,
+        r.practiceScore,
+        r.totalQuestions,
+        `${r.percentage}%`,
+        r.correctAnswers,
+        r.incorrectAnswers,
+        r.unansweredQuestions,
+        r.submissionReason,
+      ]),
+    );
+    downloadTextFile('naijaprep-practice-results.csv', csv);
+  };
+
+  const handleAddAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!idToken) return;
+    try {
+      await adminSaveAdministratorData(idToken, {
+        email: newAdminEmail,
+        displayName: newAdminName,
+        role: newAdminRole,
+        isActive: true,
+      });
+      setNewAdminEmail('');
+      setNewAdminName('');
+      showToast('ok', 'Administrator role updated.');
+      await loadAdminOverview(idToken);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to update administrator.');
+    }
+  };
+
+  const handleSaveSystemSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!idToken) return;
+    try {
+      await adminSaveSettingsData(idToken, { retentionDays });
+      showToast('ok', 'Retention policy updated.');
+      await loadAdminOverview(idToken);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to save settings.');
+    }
+  };
+
+  // Sign-In Gate
+  if (!authReady || loadingData) {
+    return (
+      <main className="max-w-4xl mx-auto px-4 py-12">
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+          Verifying administrator session...
+        </div>
+      </main>
+    );
+  }
+
+  if (!idToken || !data) {
+    return (
+      <main className="max-w-md mx-auto px-4 py-14">
+        <div className="bg-white border border-slate-200 rounded-xl p-8 space-y-5 text-center">
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-center mx-auto">
+            <Shield className="w-6 h-6" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-bold text-slate-900">Administrator Sign-In</h1>
+            <p className="text-sm text-slate-600">
+              Sign in with your verified Google administrator account to manage IBASS departments,
+              question banks, mock exam settings, and practice reports.
+            </p>
+          </div>
+
+          {authError && (
+            <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-800 text-left">
+              {authError}
+            </div>
+          )}
+
+          <div className="space-y-3 pt-2">
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignIn()}
+              className="w-full rounded-lg bg-emerald-800 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-900 transition-colors cursor-pointer"
+            >
+              Sign in with Google
+            </button>
+            {idToken && (
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Sign out current account
+              </button>
+            )}
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const isSuperAdmin = data.admin.role === 'super_admin';
+
+  return (
+    <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      {/* Top Admin Header */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 no-print">
+        <div>
+          <p className="text-xs font-semibold text-emerald-800">
+            ADMINISTRATOR CONSOLE · {isSuperAdmin ? 'SUPER ADMINISTRATOR' : 'CONTENT MANAGER'}
+          </p>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+            {data.admin.displayName} ({data.admin.email})
+          </h1>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleSignOut()}
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+          Sign Out
+        </button>
+      </div>
+
+      {feedback && (
+        <div
+          role="status"
+          className={`rounded-lg border px-4 py-3 text-sm font-medium ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Navigation Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-print" role="tablist">
+        {(
+          [
+            { id: 'overview', label: 'Dashboard' },
+            { id: 'departments', label: 'Departments & IBASS' },
+            { id: 'subjects', label: 'Subjects' },
+            { id: 'questions', label: 'Question Bank' },
+            { id: 'examination', label: 'Exam Settings' },
+            { id: 'reports', label: 'Practice Reports' },
+            { id: 'security', label: 'Security & Logs' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              activeTab === tab.id
+                ? 'bg-emerald-800 text-white'
+                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB A: OVERVIEW */}
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Total Examination Attempts</p>
+              <p className="text-3xl font-bold text-slate-900 font-mono-tabular mt-1">
+                {data.stats.totalAttempts}
+              </p>
+              <p className="text-xs text-slate-600 mt-1 font-mono-tabular">
+                {data.stats.submittedResults} submitted
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Total Guest Students</p>
+              <p className="text-3xl font-bold text-slate-900 font-mono-tabular mt-1">
+                {data.stats.totalGuestStudents}
+              </p>
+              <p className="text-xs text-slate-600 mt-1">Active recovery profiles</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Published Questions</p>
+              <p className="text-3xl font-bold text-emerald-800 font-mono-tabular mt-1">
+                {data.stats.questionStats.published}
+              </p>
+              <p className="text-xs text-slate-600 mt-1 font-mono-tabular">
+                {data.stats.questionStats.total} total ({data.stats.questionStats.draft} drafts)
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs text-slate-500">Active Programmes</p>
+              <p className="text-3xl font-bold text-slate-900 font-mono-tabular mt-1">
+                {data.stats.activeDepartments}
+              </p>
+              <p className="text-xs text-slate-600 mt-1 font-mono-tabular">
+                {data.stats.activeSubjects} active subjects
+              </p>
+            </div>
+          </div>
+
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h2 className="text-base font-bold text-slate-900">Recent Examination Activity</h2>
+            </div>
+            {data.recentResults.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No student examination attempts have been submitted yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Student</th>
+                      <th className="px-4 py-3 font-semibold">Department</th>
+                      <th className="px-4 py-3 font-semibold text-right">Score</th>
+                      <th className="px-4 py-3 font-semibold text-right">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {data.recentResults.slice(0, 10).map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-medium text-slate-900">{r.studentName}</td>
+                        <td className="px-4 py-3 text-slate-600">{r.departmentName}</td>
+                        <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-emerald-800">
+                          {r.practiceScore}/{r.totalQuestions} ({r.percentage}%)
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-tabular text-xs text-slate-500">
+                          {new Date(r.examDateIso).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB B: DEPARTMENTS & IBASS COMBINATIONS */}
+      {activeTab === 'departments' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSaveDepartment}
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <h2 className="text-base font-bold text-slate-900">
+              {editingDeptId ? 'Edit Department & Combination' : 'Add Department (IBASS Mapping)'}
+            </h2>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Programme / Department Name</label>
+              <input
+                type="text"
+                required
+                value={newDeptName}
+                onChange={(e) => setNewDeptName(e.target.value)}
+                placeholder="e.g., Biochemistry"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Faculty</label>
+              <input
+                type="text"
+                required
+                value={newDeptFaculty}
+                onChange={(e) => setNewDeptFaculty(e.target.value)}
+                placeholder="e.g., Biological Sciences"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">JAMB IBASS Citation</label>
+              <input
+                type="text"
+                value={newDeptIbass}
+                onChange={(e) => setNewDeptIbass(e.target.value)}
+                placeholder="JAMB IBASS: English, Biology, Chemistry, Physics"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">
+                4 Approved UTME Subjects (Use of English is Compulsory)
+              </p>
+              {[1, 2, 3].map((slotIdx) => (
+                <select
+                  key={slotIdx}
+                  value={newDeptSubs[slotIdx] ?? ''}
+                  onChange={(e) => {
+                    const copy = [...newDeptSubs];
+                    copy[0] = 'eng';
+                    copy[slotIdx] = e.target.value;
+                    setNewDeptSubs(copy);
+                  }}
+                  aria-label={`Approved Subject ${slotIdx + 1}`}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  {data.subjects
+                    .filter((s) => s.id !== 'eng')
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.code})
+                      </option>
+                    ))}
+                </select>
+              ))}
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="submit"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                {editingDeptId ? 'Update Department' : 'Save Department'}
+              </button>
+              {editingDeptId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingDeptId(null);
+                    setNewDeptName('');
+                    setNewDeptFaculty('');
+                    setNewDeptIbass('');
+                  }}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h2 className="text-base font-bold text-slate-900">
+                Configured Departments ({data.departments.length})
+              </h2>
+            </div>
+            <div className="divide-y divide-slate-200 max-h-[600px] overflow-y-auto">
+              {data.departments.map((dept) => {
+                const comb = data.combinations.find((c) => c.departmentId === dept.id);
+                const subNames = (comb?.subjectIds ?? [])
+                  .map((id) => data.subjects.find((s) => s.id === id)?.code ?? id)
+                  .join(' · ');
+                return (
+                  <div key={dept.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-bold text-slate-900">
+                        {dept.name}{' '}
+                        <span className="text-xs font-normal text-slate-500">({dept.faculty})</span>
+                      </p>
+                      <p className="text-xs text-emerald-800 font-mono-tabular">{subNames}</p>
+                      <p className="text-xs text-slate-500">{dept.ibassReference}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDeptId(dept.id);
+                          setNewDeptName(dept.name);
+                          setNewDeptFaculty(dept.faculty);
+                          setNewDeptIbass(dept.ibassReference);
+                          if (comb?.subjectIds.length === 4) setNewDeptSubs(comb.subjectIds);
+                        }}
+                        className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleDepartment(dept)}
+                        className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                          dept.isActive
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border border-slate-300'
+                        }`}
+                      >
+                        {dept.isActive ? 'Active' : 'Inactive'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB C: SUBJECTS */}
+      {activeTab === 'subjects' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleAddSubject}
+            className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <h2 className="text-base font-bold text-slate-900">Add UTME Subject</h2>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Subject Code</label>
+              <input
+                type="text"
+                required
+                value={newSubCode}
+                onChange={(e) => setNewSubCode(e.target.value)}
+                placeholder="e.g., IRS or HIS"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase font-mono-tabular"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Subject Name</label>
+              <input
+                type="text"
+                required
+                value={newSubName}
+                onChange={(e) => setNewSubName(e.target.value)}
+                placeholder="e.g., History"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+            >
+              Add Subject
+            </button>
+          </form>
+
+          <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
+            {data.subjects.map((sub) => (
+              <div key={sub.id} className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-bold text-slate-900">
+                    {sub.name} <span className="font-mono-tabular text-xs text-slate-500">({sub.code})</span>
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {sub.isCompulsory ? 'Compulsory UTME Subject' : 'Elective UTME Subject'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={sub.id === 'eng'}
+                  onClick={() => void handleToggleSubject(sub)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 ${
+                    sub.isActive
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border border-slate-300'
+                  }`}
+                >
+                  {sub.isActive ? 'Active' : 'Inactive'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB D: QUESTION BANK & CSV IMPORT */}
+      {activeTab === 'questions' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Create / Edit Question Form */}
+            <form
+              onSubmit={handleSaveQuestion}
+              className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-3.5"
+            >
+              <h2 className="text-base font-bold text-slate-900">
+                {editingQuestionId ? 'Edit Question' : 'Add Original Question'}
+              </h2>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Subject</label>
+                  <select
+                    value={qSubjectId}
+                    onChange={(e) => setQSubjectId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    {data.subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Topic</label>
+                  <select
+                    value={qTopicId}
+                    onChange={(e) => setQTopicId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    {subjectTopics.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Question Stem</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={qStem}
+                  onChange={(e) => setQStem(e.target.value)}
+                  placeholder="Enter the question text..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={qOptA}
+                  onChange={(e) => setQOptA(e.target.value)}
+                  placeholder="Option A"
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={qOptB}
+                  onChange={(e) => setQOptB(e.target.value)}
+                  placeholder="Option B"
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={qOptC}
+                  onChange={(e) => setQOptC(e.target.value)}
+                  placeholder="Option C"
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={qOptD}
+                  onChange={(e) => setQOptD(e.target.value)}
+                  placeholder="Option D"
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Correct Option</label>
+                  <select
+                    value={qCorrect}
+                    onChange={(e) => setQCorrect(e.target.value as OptionLetter)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="A">Option A</option>
+                    <option value="B">Option B</option>
+                    <option value="C">Option C</option>
+                    <option value="D">Option D</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Publication Status</label>
+                  <select
+                    value={qStatus}
+                    onChange={(e) => setQStatus(e.target.value as QuestionStatus)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="draft">Draft</option>
+                    <option value="approved">Approved</option>
+                    <option value="published">Published</option>
+                    <option value="archived">Archived</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Post-Exam Explanation
+                </label>
+                <textarea
+                  rows={2}
+                  value={qExplanation}
+                  onChange={(e) => setQExplanation(e.target.value)}
+                  placeholder="Shown to student only after final submission..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Optional Image URL (https://)
+                </label>
+                <input
+                  type="url"
+                  value={qImageUrl}
+                  onChange={(e) => setQImageUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={qIsDemo}
+                  onChange={(e) => setQIsDemo(e.target.checked)}
+                />
+                Mark as Demonstration Sample Question
+              </label>
+
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  className="flex-1 rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+                >
+                  {editingQuestionId ? 'Save Changes' : 'Create Question'}
+                </button>
+                {editingQuestionId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingQuestionId(null);
+                      setQStem('');
+                    }}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {/* CSV Bulk Import + Question List */}
+            <div className="lg:col-span-7 space-y-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-bold text-slate-900">CSV Bulk Question Import</h2>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadTextFile('jamb-question-import-template.csv', generateQuestionImportTemplateCsv())
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      Download CSV Template
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const codeMap: Record<string, string> = {};
+                        data.subjects.forEach((s) => (codeMap[s.id] = s.code));
+                        downloadTextFile('naijaprep-question-bank.csv', buildQuestionExportCsv(data.questions, codeMap));
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Export Bank CSV
+                    </button>
+                  </div>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Upload or paste original, authorized questions using the CSV template columns
+                  (`subject_code, topic_name, stem, option_a, option_b, option_c, option_d, correct_option, explanation, image_url, status`).
+                </p>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  aria-label="Upload CSV question file"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => setCsvImportText(String(reader.result || ''));
+                    reader.readAsText(file);
+                  }}
+                  className="text-xs text-slate-700"
+                />
+                <textarea
+                  rows={4}
+                  value={csvImportText}
+                  onChange={(e) => setCsvImportText(e.target.value)}
+                  placeholder="Paste CSV rows here or choose a .csv file above..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono-tabular"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={csvImportDemo}
+                      onChange={(e) => setCsvImportDemo(e.target.checked)}
+                    />
+                    Tag imported questions as demonstration content
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!csvImportText.trim()}
+                    onClick={() => void handleImportCsv()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
+                    Import CSV Questions
+                  </button>
+                </div>
+              </div>
+
+              {/* Filter & Browse Questions */}
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="p-4 border-b border-slate-200 flex flex-wrap items-center gap-2.5">
+                  <input
+                    type="search"
+                    value={qSearch}
+                    onChange={(e) => setQSearch(e.target.value)}
+                    placeholder="Search question stems..."
+                    className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  />
+                  <select
+                    value={qFilterSubject}
+                    onChange={(e) => setQFilterSubject(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                  >
+                    <option value="all">All Subjects</option>
+                    {data.subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.code}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={qFilterStatus}
+                    onChange={(e) => setQFilterStatus(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="published">Published</option>
+                    <option value="approved">Approved</option>
+                    <option value="draft">Draft</option>
+                    <option value="archived">Archived</option>
+                  </select>
+                </div>
+
+                <div className="divide-y divide-slate-200 max-h-[480px] overflow-y-auto">
+                  {filteredQuestions.map((q) => (
+                    <div key={q.id} className="p-4 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-mono-tabular text-slate-500">
+                          {q.subjectId.toUpperCase()} · {q.status.toUpperCase()}
+                          {q.isDemo ? ' · DEMO' : ''} · Answer: {q.correctOption}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewQuestion(q)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                            Preview
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingQuestionId(q.id);
+                              setQSubjectId(q.subjectId);
+                              setQTopicId(q.topicId);
+                              setQStem(q.stem);
+                              setQOptA(q.optionA);
+                              setQOptB(q.optionB);
+                              setQOptC(q.optionC);
+                              setQOptD(q.optionD);
+                              setQCorrect(q.correctOption);
+                              setQExplanation(q.explanation);
+                              setQImageUrl(q.imageUrl || '');
+                              setQStatus(q.status);
+                              setQIsDemo(q.isDemo);
+                            }}
+                            className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteQuestion(q.id)}
+                            aria-label={`Delete question ${q.id}`}
+                            className="text-xs font-semibold text-red-700 hover:underline cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-sm text-slate-900 line-clamp-2">{q.stem}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {previewQuestion && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
+            >
+              <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-emerald-800">
+                    QUESTION PREVIEW · {previewQuestion.status.toUpperCase()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewQuestion(null)}
+                    className="text-xs font-semibold text-slate-600 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+                <p className="text-base text-slate-900">{previewQuestion.stem}</p>
+                <div className="space-y-1.5 text-sm">
+                  <p>A. {previewQuestion.optionA}</p>
+                  <p>B. {previewQuestion.optionB}</p>
+                  <p>C. {previewQuestion.optionC}</p>
+                  <p>D. {previewQuestion.optionD}</p>
+                </div>
+                <p className="text-xs font-semibold text-emerald-800">
+                  Verified Key: {previewQuestion.correctOption} — {previewQuestion.explanation}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB E: EXAMINATION SETTINGS */}
+      {activeTab === 'examination' && (
+        <form
+          onSubmit={handleSaveExamConfig}
+          className="max-w-2xl bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+        >
+          <h2 className="text-lg font-bold text-slate-900">Full UTME Mock Configuration</h2>
+          <p className="text-xs text-slate-600">
+            Platform operates strictly in FULL UTME MOCK mode (Use of English + 3 approved subjects under one continuous server timer).
+          </p>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Mock Examination Title</label>
+            <input
+              type="text"
+              required
+              value={examTitle}
+              onChange={(e) => setExamTitle(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Duration (Minutes)</label>
+              <input
+                type="number"
+                min={5}
+                max={300}
+                value={examDuration}
+                onChange={(e) => setExamDuration(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">English Questions</label>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={examEngCount}
+                onChange={(e) => setExamEngCount(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Other 3 Subjects (Each)</label>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={examOtherCount}
+                onChange={(e) => setExamOtherCount(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
+              />
+            </div>
+          </div>
+          <p className="text-sm font-mono-tabular text-slate-700">
+            Total Questions per Full UTME Attempt:{' '}
+            <strong>{examEngCount + examOtherCount * 3}</strong>
+          </p>
+          <label className="flex items-center gap-2 text-sm text-slate-800">
+            <input
+              type="checkbox"
+              checked={examPublished}
+              onChange={(e) => setExamPublished(e.target.checked)}
+            />
+            Mock Examination Published & Open to Students
+          </label>
+          <button
+            type="submit"
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+          >
+            <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+            Save Examination Settings
+          </button>
+        </form>
+      )}
+
+      {/* TAB F: REPORTS */}
+      {activeTab === 'reports' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 no-print">
+            <form onSubmit={handleSearchReports} className="flex flex-1 min-w-[240px] gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <input
+                  type="search"
+                  value={reportSearch}
+                  onChange={(e) => setReportSearch(e.target.value)}
+                  placeholder="Search by student name or department..."
+                  className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                Search
+              </button>
+            </form>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleExportResultsCsv}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                Export CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                Print Report
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3 font-semibold">Student</th>
+                    <th className="px-4 py-3 font-semibold">Department</th>
+                    <th className="px-4 py-3 font-semibold text-right">Practice Score</th>
+                    <th className="px-4 py-3 font-semibold text-right">Correct / Wrong / Unans.</th>
+                    <th className="px-4 py-3 font-semibold text-right">Exam Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {reports.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                        No practice results match your query.
+                      </td>
+                    </tr>
+                  ) : (
+                    reports.map((r) => (
+                      <tr key={r.id}>
+                        <td className="px-4 py-3 font-medium text-slate-900">{r.studentName}</td>
+                        <td className="px-4 py-3 text-slate-600">{r.departmentName}</td>
+                        <td className="px-4 py-3 text-right font-mono-tabular font-bold text-emerald-800">
+                          {r.practiceScore}/{r.totalQuestions} ({r.percentage}%)
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-tabular text-xs text-slate-600">
+                          {r.correctAnswers} / {r.incorrectAnswers} / {r.unansweredQuestions}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-tabular text-xs text-slate-500">
+                          {new Date(r.examDateIso).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short' })}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB G: SECURITY, RBAC & AUDIT LOGS */}
+      {activeTab === 'security' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-5 space-y-6">
+            {isSuperAdmin ? (
+              <>
+                <form
+                  onSubmit={handleAddAdmin}
+                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5"
+                >
+                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <UserPlus className="w-4 h-4 text-emerald-800" aria-hidden="true" />
+                    Manage Administrator Roles
+                  </h2>
+                  <input
+                    type="email"
+                    required
+                    value={newAdminEmail}
+                    onChange={(e) => setNewAdminEmail(e.target.value)}
+                    placeholder="Verified Google email"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={newAdminName}
+                    onChange={(e) => setNewAdminName(e.target.value)}
+                    placeholder="Full Name"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                  <select
+                    value={newAdminRole}
+                    onChange={(e) =>
+                      setNewAdminRole(e.target.value as 'content_manager' | 'super_admin')
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="content_manager">Content Manager</option>
+                    <option value="super_admin">Super Administrator</option>
+                  </select>
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+                  >
+                    Save Administrator
+                  </button>
+                </form>
+
+                <form
+                  onSubmit={handleSaveSystemSettings}
+                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+                >
+                  <h2 className="text-base font-bold text-slate-900">Data Retention Policy</h2>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Guest Practice Retention (Days)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={retentionDays}
+                      onChange={(e) => setRetentionDays(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Update Retention
+                  </button>
+                </form>
+              </>
+            ) : (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 text-sm text-slate-600">
+                Only Super Administrators can add administrators or modify global retention settings.
+              </div>
+            )}
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+              <h3 className="text-sm font-bold text-slate-900">Authorized Administrators</h3>
+              <ul className="divide-y divide-slate-200 text-sm">
+                {data.administrators.map((a) => (
+                  <li key={a.email} className="py-2 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-medium text-slate-900">{a.displayName}</p>
+                      <p className="text-xs text-slate-500">{a.email}</p>
+                    </div>
+                    <span className="text-xs font-mono-tabular text-emerald-800">{a.role}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h2 className="text-base font-bold text-slate-900">Audit Logs</h2>
+            </div>
+            <div className="divide-y divide-slate-200 max-h-[540px] overflow-y-auto">
+              {data.auditLogs.length === 0 ? (
+                <div className="p-8 text-center text-sm text-slate-500">
+                  No administrative audit events recorded yet.
+                </div>
+              ) : (
+                data.auditLogs.map((log) => (
+                  <div key={log.id} className="p-4 text-sm space-y-1">
+                    <div className="flex items-center justify-between text-xs text-slate-500 font-mono-tabular">
+                      <span>{log.action}</span>
+                      <span>{new Date(log.createdAt).toLocaleString('en-NG')}</span>
+                    </div>
+                    <p className="text-slate-900">{log.summary}</p>
+                    <p className="text-xs text-slate-500">
+                      Actor: {log.actorEmail} ({log.actorRole})
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+};

@@ -1,0 +1,464 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  DEFAULT_EXAM_CONFIG,
+  DEFAULT_SYSTEM_SETTINGS,
+  SEED_COMBINATIONS,
+  SEED_DEPARTMENTS,
+  SEED_QUESTIONS,
+  SEED_SUBJECTS,
+  SEED_TOPICS,
+} from '../src/data/demoSeed.ts';
+import type {
+  AdministratorRecord,
+  AttemptAnswerState,
+  AttemptStatus,
+  AuditLogEntry,
+  Department,
+  DepartmentSubjectCombination,
+  ExamQuestionClient,
+  ExaminationConfig,
+  ExaminationResult,
+  QuestionFull,
+  QuestionKey,
+  QuestionPublic,
+  Subject,
+  SubmissionReason,
+  SystemSettings,
+  Topic,
+} from '../src/types/cbt.ts';
+import {
+  buildExamPaper,
+  computeRemainingSeconds,
+  resolveCombinationSubjects,
+  scoreExamAttempt,
+} from '../src/utils/examLogic.ts';
+
+export const BOOTSTRAPPED_OWNER_EMAIL = 'tahirsanialhassan3@gmail.com';
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const STORE_FILE = path.resolve(DATA_DIR, 'cbt-store.json');
+
+const SIGNING_SECRET =
+  process.env.SESSION_SIGNING_SECRET && process.env.SESSION_SIGNING_SECRET.length >= 16
+    ? process.env.SESSION_SIGNING_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+export interface StoredAttempt {
+  id: string;
+  guestId: string;
+  recoveryTokenHash: string;
+  studentName: string;
+  departmentId: string;
+  departmentName: string;
+  examinationId: string;
+  examinationTitle: string;
+  subjectIds: string[];
+  subjects: Subject[];
+  status: AttemptStatus;
+  startedAtMs: number;
+  expiresAtMs: number;
+  submittedAtMs?: number;
+  durationMinutes: number;
+  totalQuestions: number;
+  questions: ExamQuestionClient[];
+  answers: Record<string, AttemptAnswerState>;
+  resultId?: string;
+}
+
+export interface StoredGuestProfile {
+  guestId: string;
+  recoveryTokenHash: string;
+  studentName: string;
+  departmentId: string;
+  departmentName: string;
+  resultIds: string[];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ServerDatabaseState {
+  administrators: Record<string, AdministratorRecord>;
+  subjects: Subject[];
+  topics: Topic[];
+  departments: Department[];
+  combinations: DepartmentSubjectCombination[];
+  questions: QuestionFull[];
+  examination: ExaminationConfig;
+  systemSettings: SystemSettings;
+  guestsByTokenHash: Record<string, StoredGuestProfile>;
+  attempts: Record<string, StoredAttempt>;
+  results: Record<string, ExaminationResult>;
+  auditLogs: AuditLogEntry[];
+}
+
+function createInitialState(): ServerDatabaseState {
+  const nowIso = new Date().toISOString();
+  return {
+    administrators: {
+      [BOOTSTRAPPED_OWNER_EMAIL]: {
+        email: BOOTSTRAPPED_OWNER_EMAIL,
+        displayName: 'Platform Super Administrator',
+        role: 'super_admin',
+        isActive: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    },
+    subjects: structuredClone(SEED_SUBJECTS),
+    topics: structuredClone(SEED_TOPICS),
+    departments: structuredClone(SEED_DEPARTMENTS),
+    combinations: structuredClone(SEED_COMBINATIONS),
+    questions: structuredClone(SEED_QUESTIONS),
+    examination: structuredClone(DEFAULT_EXAM_CONFIG),
+    systemSettings: structuredClone(DEFAULT_SYSTEM_SETTINGS),
+    guestsByTokenHash: {},
+    attempts: {},
+    results: {},
+    auditLogs: [],
+  };
+}
+
+let dbState: ServerDatabaseState = loadState();
+
+function loadState(): ServerDatabaseState {
+  try {
+    if (fs.existsSync(STORE_FILE)) {
+      const raw = fs.readFileSync(STORE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<ServerDatabaseState>;
+      const base = createInitialState();
+      return {
+        ...base,
+        ...parsed,
+        administrators: {
+          ...base.administrators,
+          ...(parsed.administrators ?? {}),
+        },
+        subjects: Array.isArray(parsed.subjects) && parsed.subjects.length > 0 ? parsed.subjects : base.subjects,
+        topics: Array.isArray(parsed.topics) && parsed.topics.length > 0 ? parsed.topics : base.topics,
+        departments: Array.isArray(parsed.departments) && parsed.departments.length > 0 ? parsed.departments : base.departments,
+        combinations: Array.isArray(parsed.combinations) && parsed.combinations.length > 0 ? parsed.combinations : base.combinations,
+        questions: Array.isArray(parsed.questions) && parsed.questions.length > 0 ? parsed.questions : base.questions,
+        examination: parsed.examination ?? base.examination,
+        systemSettings: parsed.systemSettings ?? base.systemSettings,
+        guestsByTokenHash: parsed.guestsByTokenHash ?? {},
+        attempts: parsed.attempts ?? {},
+        results: parsed.results ?? {},
+        auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+      };
+    }
+  } catch (err) {
+    console.error('Failed to read server store, initializing fresh state:', err);
+  }
+  return createInitialState();
+}
+
+export function persistState(): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmpFile = path.resolve(DATA_DIR, `cbt-store.${process.pid}.tmp`);
+    if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
+      throw new Error('Invalid store path');
+    }
+    fs.writeFileSync(tmpFile, JSON.stringify(dbState), 'utf8');
+    fs.renameSync(tmpFile, STORE_FILE);
+  } catch (err) {
+    console.error('Failed to persist server store:', err);
+  }
+}
+
+export function getDbState(): ServerDatabaseState {
+  return dbState;
+}
+
+export function stripQuestionKey(q: QuestionFull): QuestionPublic {
+  return {
+    id: q.id,
+    subjectId: q.subjectId,
+    topicId: q.topicId,
+    stem: q.stem,
+    optionA: q.optionA,
+    optionB: q.optionB,
+    optionC: q.optionC,
+    optionD: q.optionD,
+    imageUrl: q.imageUrl,
+    status: q.status,
+    isDemo: q.isDemo,
+    createdBy: q.createdBy,
+    createdAt: q.createdAt,
+    updatedAt: q.updatedAt,
+  };
+}
+
+export function generateRecoveryCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const group = () => {
+    let out = '';
+    const bytes = crypto.randomBytes(4);
+    for (let i = 0; i < 4; i++) {
+      out += alphabet[bytes[i] % alphabet.length];
+    }
+    return out;
+  };
+  return `JMB-${group()}-${group()}-${group()}`;
+}
+
+export function hashRecoveryCode(code: string): string {
+  const normalized = code.trim().toUpperCase().replace(/\s+/g, '');
+  return crypto.createHash('sha256').update(normalized).digest('hex');
+}
+
+export function signToken(payload: Record<string, string | number>): string {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+export function verifySignedToken<T extends Record<string, unknown>>(token: string): T | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
+  const expected = crypto.createHmac('sha256', SIGNING_SECRET).update(data).digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    return JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function generateEntityId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(10).toString('hex')}`;
+}
+
+export function createGuestSessionRecord(params: {
+  studentName: string;
+  departmentId: string;
+}) {
+  const dept = dbState.departments.find((d) => d.id === params.departmentId && d.isActive);
+  if (!dept) {
+    return { error: 'Selected department is not available.' as const };
+  }
+  const comb = dbState.combinations.find((c) => c.departmentId === dept.id && c.isActive);
+  if (!comb) {
+    return { error: 'Subject combination is not configured for this department.' as const };
+  }
+  const subjects = resolveCombinationSubjects(comb, dbState.subjects);
+  if (subjects.length !== 4) {
+    return { error: 'Subject combination is incomplete.' as const };
+  }
+
+  const guestId = generateEntityId('gst');
+  const recoveryCode = generateRecoveryCode();
+  const recoveryTokenHash = hashRecoveryCode(recoveryCode);
+  const now = Date.now();
+
+  const profile: StoredGuestProfile = {
+    guestId,
+    recoveryTokenHash,
+    studentName: params.studentName,
+    departmentId: dept.id,
+    departmentName: dept.name,
+    resultIds: [],
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+
+  dbState.guestsByTokenHash[recoveryTokenHash] = profile;
+  persistState();
+
+  const guestSessionToken = signToken({
+    type: 'guest',
+    guestId,
+    recoveryTokenHash,
+    iat: now,
+  });
+
+  return {
+    guestId,
+    guestSessionToken,
+    recoveryCode,
+    recoveryTokenHash,
+    studentName: params.studentName,
+    department: dept,
+    subjects,
+    combination: comb,
+  };
+}
+
+export function startFullUtmeAttempt(params: {
+  guestId: string;
+  recoveryTokenHash: string;
+  studentName: string;
+  departmentId: string;
+}) {
+  if (!dbState.examination.isPublished) {
+    return { error: 'The Full UTME Mock examination is currently paused by the administrator.' as const };
+  }
+
+  const dept = dbState.departments.find((d) => d.id === params.departmentId && d.isActive);
+  const comb = dbState.combinations.find((c) => c.departmentId === params.departmentId && c.isActive);
+  if (!dept || !comb) {
+    return { error: 'Department or verified subject combination not found.' as const };
+  }
+
+  const orderedSubjects = resolveCombinationSubjects(comb, dbState.subjects);
+  if (orderedSubjects.length !== 4) {
+    return { error: 'Approved 4-subject combination is incomplete.' as const };
+  }
+
+  const attemptId = generateEntityId('att');
+  const publicQuestions = dbState.questions
+    .filter((q) => q.status === 'published')
+    .map(stripQuestionKey);
+
+  const { questions } = buildExamPaper(orderedSubjects, publicQuestions, dbState.examination, attemptId);
+  if (questions.length === 0) {
+    return { error: 'No published questions are available for this subject combination yet.' as const };
+  }
+
+  const startedAtMs = Date.now();
+  const durationMinutes = dbState.examination.durationMinutes;
+  const expiresAtMs = startedAtMs + durationMinutes * 60 * 1000;
+
+  const attempt: StoredAttempt = {
+    id: attemptId,
+    guestId: params.guestId,
+    recoveryTokenHash: params.recoveryTokenHash,
+    studentName: params.studentName,
+    departmentId: dept.id,
+    departmentName: dept.name,
+    examinationId: dbState.examination.id,
+    examinationTitle: dbState.examination.title,
+    subjectIds: orderedSubjects.map((s) => s.id),
+    subjects: orderedSubjects,
+    status: 'in_progress',
+    startedAtMs,
+    expiresAtMs,
+    durationMinutes,
+    totalQuestions: questions.length,
+    questions,
+    answers: {},
+  };
+
+  dbState.attempts[attemptId] = attempt;
+  persistState();
+
+  const attemptToken = signToken({
+    type: 'attempt',
+    attemptId,
+    guestId: params.guestId,
+    expiresAtMs,
+  });
+
+  return {
+    attempt,
+    attemptToken,
+  };
+}
+
+export function finalizeAttemptOnServer(
+  attempt: StoredAttempt,
+  reason: SubmissionReason,
+): ExaminationResult {
+  if (attempt.resultId && dbState.results[attempt.resultId]) {
+    return dbState.results[attempt.resultId];
+  }
+
+  const submittedAtMs =
+    reason === 'time_expired' ? Math.min(Date.now(), attempt.expiresAtMs) : Date.now();
+  const resultId = generateEntityId('res');
+
+  const keyMap: Record<string, QuestionKey> = {};
+  for (const q of dbState.questions) {
+    keyMap[q.id] = {
+      questionId: q.id,
+      correctOption: q.correctOption,
+      explanation: q.explanation,
+      updatedAt: q.updatedAt,
+    };
+  }
+
+  const result = scoreExamAttempt({
+    resultId,
+    attemptId: attempt.id,
+    guestId: attempt.guestId,
+    recoveryTokenHash: attempt.recoveryTokenHash,
+    studentName: attempt.studentName,
+    departmentId: attempt.departmentId,
+    departmentName: attempt.departmentName,
+    startedAtMs: attempt.startedAtMs,
+    submittedAtMs,
+    durationMinutes: attempt.durationMinutes,
+    paperQuestions: attempt.questions,
+    answers: attempt.answers,
+    questionKeys: keyMap,
+    submissionReason: reason,
+  });
+
+  attempt.status = reason === 'time_expired' ? 'expired' : 'submitted';
+  attempt.submittedAtMs = submittedAtMs;
+  attempt.resultId = resultId;
+
+  dbState.results[resultId] = result;
+
+  const profile = dbState.guestsByTokenHash[attempt.recoveryTokenHash] ?? {
+    guestId: attempt.guestId,
+    recoveryTokenHash: attempt.recoveryTokenHash,
+    studentName: attempt.studentName,
+    departmentId: attempt.departmentId,
+    departmentName: attempt.departmentName,
+    resultIds: [],
+    createdAtMs: attempt.startedAtMs,
+    updatedAtMs: submittedAtMs,
+  };
+  if (!profile.resultIds.includes(resultId)) {
+    profile.resultIds = [resultId, ...profile.resultIds].slice(0, 50);
+  }
+  profile.updatedAtMs = submittedAtMs;
+  dbState.guestsByTokenHash[attempt.recoveryTokenHash] = profile;
+
+  persistState();
+  return result;
+}
+
+export function getActiveAttemptStatus(attempt: StoredAttempt) {
+  const now = Date.now();
+  const remainingSeconds = computeRemainingSeconds(attempt.expiresAtMs, now);
+  if (attempt.status === 'in_progress' && remainingSeconds <= 0) {
+    const result = finalizeAttemptOnServer(attempt, 'time_expired');
+    return { expired: true as const, result, serverNowMs: now };
+  }
+  if (attempt.status !== 'in_progress' && attempt.resultId && dbState.results[attempt.resultId]) {
+    return { expired: true as const, result: dbState.results[attempt.resultId], serverNowMs: now };
+  }
+  return { expired: false as const, remainingSeconds, serverNowMs: now };
+}
+
+export function recordAuditLog(params: {
+  actorEmail: string;
+  actorRole: 'super_admin' | 'content_manager';
+  action: string;
+  targetCollection: string;
+  targetId: string;
+  summary: string;
+}): AuditLogEntry {
+  const entry: AuditLogEntry = {
+    id: generateEntityId('log'),
+    actorEmail: params.actorEmail,
+    actorRole: params.actorRole,
+    action: params.action,
+    targetCollection: params.targetCollection,
+    targetId: params.targetId,
+    summary: params.summary.slice(0, 400),
+    createdAt: new Date().toISOString(),
+  };
+  dbState.auditLogs = [entry, ...dbState.auditLogs].slice(0, 500);
+  persistState();
+  return entry;
+}
