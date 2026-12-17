@@ -20,7 +20,21 @@ import type {
   QuestionFull,
   Subject,
   SystemSettings,
+  Topic,
 } from '../types/cbt.ts';
+
+export interface QuestionBankStateDoc {
+  id: 'global';
+  hideAllSeedQuestions: boolean;
+  hiddenSeedIds: string[];
+  isPublic: true;
+}
+
+export function sanitizeAuditTargetId(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_.@+\-]+/g, '_').slice(0, 254);
+  if (cleaned.length >= 3) return cleaned;
+  return `${cleaned || 'doc'}_id`.slice(0, 254).padEnd(3, '_');
+}
 
 function isPermissionDenied(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -341,17 +355,52 @@ export async function syncSystemSettingsToFirestore(settings: SystemSettings): P
   }
 }
 
+export async function syncTopicToFirestore(topic: Topic): Promise<void> {
+  const path = `topics/${topic.id}`;
+  try {
+    await setDoc(doc(db, 'topics', topic.id), {
+      id: topic.id,
+      subjectId: topic.subjectId,
+      name: topic.name.slice(0, 140),
+      isActive: topic.isActive,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
+export async function syncQuestionBankStateToFirestore(state: {
+  hideAllSeedQuestions: boolean;
+  hiddenSeedIds: string[];
+}): Promise<void> {
+  const path = 'question_bank_state/global';
+  try {
+    await setDoc(doc(db, 'question_bank_state', 'global'), {
+      id: 'global',
+      hideAllSeedQuestions: state.hideAllSeedQuestions,
+      hiddenSeedIds: state.hiddenSeedIds.slice(0, 600),
+      isPublic: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.WRITE, path);
+    throw error;
+  }
+}
+
 export async function syncAuditLogToFirestore(entry: AuditLogEntry): Promise<void> {
   const path = `audit_logs/${entry.id}`;
   try {
     await setDoc(doc(db, 'audit_logs', entry.id), {
       id: entry.id,
-      actorEmail: entry.actorEmail,
+      actorEmail: entry.actorEmail.slice(0, 254),
       actorRole: entry.actorRole,
-      action: entry.action,
-      targetCollection: entry.targetCollection,
-      targetId: entry.targetId,
-      summary: entry.summary,
+      action: entry.action.slice(0, 100),
+      targetCollection: entry.targetCollection.slice(0, 64),
+      targetId: sanitizeAuditTargetId(entry.targetId),
+      summary: entry.summary.slice(0, 400),
       createdAt: serverTimestamp(),
     });
   } catch (error) {

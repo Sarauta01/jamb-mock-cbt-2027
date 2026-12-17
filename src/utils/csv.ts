@@ -1,5 +1,5 @@
 import type { OptionLetter, QuestionFull, QuestionStatus } from '../types/cbt.ts';
-import { validateQuestionInput, sanitizeImageUrl } from './validation.ts';
+import { isValidEntityId, validateQuestionInput, sanitizeImageUrl } from './validation.ts';
 
 export const QUESTION_CSV_HEADERS = [
   'subject_code',
@@ -14,6 +14,15 @@ export const QUESTION_CSV_HEADERS = [
   'image_url',
   'status',
 ] as const;
+
+export const QUESTION_EXPORT_CSV_HEADERS = [
+  'question_id',
+  ...QUESTION_CSV_HEADERS,
+] as const;
+
+export function normalizeStemForMatch(stem: string): string {
+  return stem.trim().toLowerCase().replace(/\s+/g, ' ');
+}
 
 export function parseCsvRows(csvText: string): string[][] {
   const rows: string[][] = [];
@@ -115,6 +124,7 @@ export function generateQuestionImportTemplateCsv(): string {
 
 export interface ParsedCsvQuestionRow {
   rowNumber: number;
+  questionId?: string;
   subjectCode: string;
   topicName: string;
   stem: string;
@@ -170,6 +180,8 @@ export function parseQuestionImportCsv(
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
     const rowNumber = i + 1;
+    const rawId = getCol(row, 'question_id') || getCol(row, 'id');
+    const questionId = rawId && isValidEntityId(rawId) ? rawId : undefined;
     const subjectCode = getCol(row, 'subject_code').toUpperCase();
     const subjectId = subjectCodeToId[subjectCode];
     if (!subjectId) {
@@ -213,6 +225,7 @@ export function parseQuestionImportCsv(
 
     validRows.push({
       rowNumber,
+      ...(questionId ? { questionId } : {}),
       subjectCode,
       topicName,
       stem,
@@ -230,12 +243,17 @@ export function parseQuestionImportCsv(
   return { validRows, errors };
 }
 
-export function buildQuestionExportCsv(questions: QuestionFull[], subjectIdToCode: Record<string, string>): string {
+export function buildQuestionExportCsv(
+  questions: QuestionFull[],
+  subjectIdToCode: Record<string, string>,
+  topicIdToName: Record<string, string> = {},
+): string {
   return serializeCsv(
-    QUESTION_CSV_HEADERS,
+    QUESTION_EXPORT_CSV_HEADERS,
     questions.map((q) => [
+      q.id,
       subjectIdToCode[q.subjectId] ?? q.subjectId,
-      q.topicId,
+      topicIdToName[q.topicId] ?? q.topicId,
       q.stem,
       q.optionA,
       q.optionB,

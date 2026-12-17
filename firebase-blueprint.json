@@ -249,6 +249,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "platformName", "examYear", "retentionDays", "isPublic", "updatedAt"]
+    },
+    "QuestionBankState": {
+      "title": "QuestionBankState",
+      "description": "Tracks which bundled demonstration questions have been hidden or replaced by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hideAllSeedQuestions": { "type": "boolean" },
+        "hiddenSeedIds": { "type": "array" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "hideAllSeedQuestions", "hiddenSeedIds", "isPublic", "updatedAt"]
     }
   },
   "firestore": {
@@ -311,6 +324,10 @@
     "/system_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SystemSettings" },
       "description": "Global platform configuration."
+    },
+    "/question_bank_state/{stateId}": {
+      "schema": { "$ref": "#/entities/QuestionBankState" },
+      "description": "Synchronized state for deleted or replaced demonstration questions."
     }
   }
 }

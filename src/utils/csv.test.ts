@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildQuestionExportCsv,
   generateQuestionImportTemplateCsv,
   parseQuestionImportCsv,
 } from './csv.ts';

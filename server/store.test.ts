@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bulkDeleteQuestionsFromStore,
   createGuestSessionRecord,
   finalizeAttemptOnServer,
   getActiveAttemptStatus,
   getDbState,
   hashRecoveryCode,
+  importQuestionsCsvToStore,
+  persistState,
+  restoreDemoQuestionsInStore,
   startFullUtmeAttempt,
 } from './store.ts';
 
@@ -117,3 +121,113 @@ test('manual submission scores answered, wrong, and unanswered questions accurat
   assert.equal(result.reviewItems[1].outcome, 'incorrect');
   assert.equal(result.reviewItems[2].outcome, 'unanswered');
 });
+
+test('CSV import supports upsert in-place update, replace_subjects, and replace_all, plus bulk delete & restore', () => {
+  const state = getDbState();
+  const originalQuestions = structuredClone(state.questions);
+  const originalAuditLogs = structuredClone(state.auditLogs);
+
+  try {
+    // 1. Delete all questions cleanly
+    const deletedAll = bulkDeleteQuestionsFromStore({
+      deleteAll: true,
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.ok(deletedAll.deletedCount > 0);
+    assert.equal(state.questions.length, 0);
+
+    // 2. Import two fresh questions via upsert
+    const firstCsv = [
+      'question_id,subject_code,topic_name,stem,option_a,option_b,option_c,option_d,correct_option,explanation,image_url,status',
+      'q_csv_001,MTH,Algebra,What is 5 + 7?,10,11,12,13,C,5 + 7 equals 12.,,published',
+      'q_csv_002,ENG,Lexis,Synonym of brief?,Long,Short,Slow,Loud,B,Brief means short.,,published',
+    ].join('\n');
+    const firstImport = importQuestionsCsvToStore({
+      csvText: firstCsv,
+      isDemo: false,
+      importMode: 'upsert',
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.ok(!('error' in firstImport));
+    assert.equal(firstImport.insertedCount, 2);
+    assert.equal(firstImport.updatedCount, 0);
+    assert.equal(state.questions.length, 2);
+
+    // 3. Re-import matching question_id -> updates in place without duplicating
+    const updateCsv = [
+      'question_id,subject_code,topic_name,stem,option_a,option_b,option_c,option_d,correct_option,explanation,image_url,status',
+      'q_csv_001,MTH,Algebra,What is 5 + 7 updated?,10,11,12,14,C,Updated explanation.,,published',
+    ].join('\n');
+    const secondImport = importQuestionsCsvToStore({
+      csvText: updateCsv,
+      isDemo: false,
+      importMode: 'upsert',
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.ok(!('error' in secondImport));
+    assert.equal(secondImport.updatedCount, 1);
+    assert.equal(secondImport.insertedCount, 0);
+    assert.equal(state.questions.length, 2);
+    assert.equal(state.questions.find((q) => q.id === 'q_csv_001')?.stem, 'What is 5 + 7 updated?');
+
+    // 4. Replace only MTH questions while keeping ENG intact
+    const replaceSubjectCsv = [
+      'subject_code,topic_name,stem,option_a,option_b,option_c,option_d,correct_option,explanation,image_url,status',
+      'MTH,Geometry,Sum of angles in a triangle?,90,180,270,360,B,Triangle interior angles sum to 180 degrees.,,published',
+    ].join('\n');
+    const subjectReplace = importQuestionsCsvToStore({
+      csvText: replaceSubjectCsv,
+      isDemo: false,
+      importMode: 'replace_subjects',
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.ok(!('error' in subjectReplace));
+    assert.equal(subjectReplace.replacedCount, 1);
+    assert.equal(state.questions.length, 2);
+    assert.ok(state.questions.some((q) => q.id === 'q_csv_002'));
+    assert.ok(!state.questions.some((q) => q.id === 'q_csv_001'));
+
+    // 5. Bulk delete selected ID
+    const bulkSelected = bulkDeleteQuestionsFromStore({
+      ids: ['q_csv_002'],
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.equal(bulkSelected.deletedCount, 1);
+    assert.equal(state.questions.length, 1);
+
+    // 6. Replace all questions
+    const replaceAllCsv = [
+      'subject_code,topic_name,stem,option_a,option_b,option_c,option_d,correct_option,explanation,image_url,status',
+      'PHY,Mechanics,Unit of force?,Joule,Newton,Watt,Pascal,B,SI unit of force is Newton.,,published',
+    ].join('\n');
+    const fullReplace = importQuestionsCsvToStore({
+      csvText: replaceAllCsv,
+      isDemo: false,
+      importMode: 'replace_all',
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.ok(!('error' in fullReplace));
+    assert.equal(fullReplace.replacedCount, 1);
+    assert.equal(state.questions.length, 1);
+    assert.equal(state.questions[0].subjectId, 'phy');
+
+    // 7. Restore demo questions brings back bundled seeds without losing PHY question
+    const restored = restoreDemoQuestionsInStore({
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.ok(restored.restoredCount >= 540);
+    assert.ok(state.questions.length > 540);
+  } finally {
+    state.questions = originalQuestions;
+    state.auditLogs = originalAuditLogs;
+    persistState();
+  }
+});
+

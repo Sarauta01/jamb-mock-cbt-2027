@@ -12,9 +12,11 @@ import {
 } from '../src/data/demoSeed.ts';
 import type {
   AdministratorRecord,
+  AdminRole,
   AttemptAnswerState,
   AttemptStatus,
   AuditLogEntry,
+  CsvImportMode,
   Department,
   DepartmentSubjectCombination,
   ExamQuestionClient,
@@ -28,12 +30,14 @@ import type {
   SystemSettings,
   Topic,
 } from '../src/types/cbt.ts';
+import { normalizeStemForMatch, parseQuestionImportCsv } from '../src/utils/csv.ts';
 import {
   buildExamPaper,
   computeRemainingSeconds,
   resolveCombinationSubjects,
   scoreExamAttempt,
 } from '../src/utils/examLogic.ts';
+import { sanitizeSlugId } from '../src/utils/validation.ts';
 
 export const BOOTSTRAPPED_OWNER_EMAIL = 'tahirsanialhassan3@gmail.com';
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -138,7 +142,7 @@ function loadState(): ServerDatabaseState {
         topics: Array.isArray(parsed.topics) && parsed.topics.length > 0 ? parsed.topics : base.topics,
         departments: Array.isArray(parsed.departments) && parsed.departments.length > 0 ? parsed.departments : base.departments,
         combinations: Array.isArray(parsed.combinations) && parsed.combinations.length > 0 ? parsed.combinations : base.combinations,
-        questions: Array.isArray(parsed.questions) && parsed.questions.length > 0 ? parsed.questions : base.questions,
+        questions: Array.isArray(parsed.questions) ? parsed.questions : base.questions,
         examination: parsed.examination ?? base.examination,
         systemSettings: parsed.systemSettings ?? base.systemSettings,
         guestsByTokenHash: parsed.guestsByTokenHash ?? {},
@@ -461,4 +465,225 @@ export function recordAuditLog(params: {
   dbState.auditLogs = [entry, ...dbState.auditLogs].slice(0, 500);
   persistState();
   return entry;
+}
+
+export function importQuestionsCsvToStore(params: {
+  csvText: string;
+  isDemo: boolean;
+  importMode?: CsvImportMode;
+  actorEmail: string;
+  actorRole: AdminRole;
+}):
+  | {
+      error: string;
+      errors: { rowNumber: number; message: string }[];
+    }
+  | {
+      importedCount: number;
+      insertedCount: number;
+      updatedCount: number;
+      replacedCount: number;
+      importedQuestions: QuestionFull[];
+      errors: { rowNumber: number; message: string }[];
+    } {
+  const mode: CsvImportMode =
+    params.importMode === 'replace_all' || params.importMode === 'replace_subjects'
+      ? params.importMode
+      : 'upsert';
+
+  const codeMap: Record<string, string> = {};
+  for (const s of dbState.subjects) {
+    codeMap[s.code.toUpperCase()] = s.id;
+  }
+
+  const parsed = parseQuestionImportCsv(params.csvText, codeMap);
+  if (parsed.validRows.length === 0) {
+    return {
+      error: 'No valid question rows found in CSV.',
+      errors: parsed.errors,
+    };
+  }
+
+  const now = new Date().toISOString();
+  let replacedCount = 0;
+
+  if (mode === 'replace_all') {
+    replacedCount = dbState.questions.length;
+    dbState.questions = [];
+  } else if (mode === 'replace_subjects') {
+    const targetSubjectIds = new Set(parsed.validRows.map((r) => codeMap[r.subjectCode]));
+    const before = dbState.questions.length;
+    dbState.questions = dbState.questions.filter((q) => !targetSubjectIds.has(q.subjectId));
+    replacedCount = before - dbState.questions.length;
+  }
+
+  const imported: QuestionFull[] = [];
+  let insertedCount = 0;
+  let updatedCount = 0;
+
+  for (const row of parsed.validRows) {
+    const subjectId = codeMap[row.subjectCode];
+    if (!subjectId) continue;
+
+    let topic = dbState.topics.find(
+      (t) =>
+        t.subjectId === subjectId &&
+        (t.name.toLowerCase() === row.topicName.toLowerCase() || t.id === row.topicName),
+    );
+    if (!topic) {
+      topic = {
+        id: sanitizeSlugId(`${subjectId}_${row.topicName}`, 'top'),
+        subjectId,
+        name: row.topicName.slice(0, 140),
+        isActive: true,
+        createdAt: now,
+      };
+      dbState.topics.push(topic);
+    }
+
+    const stemKey = normalizeStemForMatch(row.stem);
+    const existingMatch =
+      mode === 'upsert'
+        ? dbState.questions.find(
+            (q) =>
+              (row.questionId && q.id === row.questionId) ||
+              (q.subjectId === subjectId && normalizeStemForMatch(q.stem) === stemKey),
+          )
+        : undefined;
+
+    if (existingMatch) {
+      existingMatch.subjectId = subjectId;
+      existingMatch.topicId = topic.id;
+      existingMatch.stem = row.stem;
+      existingMatch.optionA = row.optionA;
+      existingMatch.optionB = row.optionB;
+      existingMatch.optionC = row.optionC;
+      existingMatch.optionD = row.optionD;
+      existingMatch.correctOption = row.correctOption;
+      existingMatch.explanation = row.explanation;
+      existingMatch.imageUrl = row.imageUrl;
+      existingMatch.status = row.status;
+      existingMatch.isDemo = params.isDemo;
+      existingMatch.updatedAt = now;
+      imported.push(existingMatch);
+      updatedCount++;
+    } else {
+      const candidateId =
+        row.questionId && !dbState.questions.some((q) => q.id === row.questionId)
+          ? row.questionId
+          : generateEntityId('q');
+      const q: QuestionFull = {
+        id: candidateId,
+        subjectId,
+        topicId: topic.id,
+        stem: row.stem,
+        optionA: row.optionA,
+        optionB: row.optionB,
+        optionC: row.optionC,
+        optionD: row.optionD,
+        correctOption: row.correctOption,
+        explanation: row.explanation,
+        imageUrl: row.imageUrl,
+        status: row.status,
+        isDemo: params.isDemo,
+        createdBy: params.actorEmail,
+        createdAt: now,
+        updatedAt: now,
+      };
+      dbState.questions.unshift(q);
+      imported.push(q);
+      insertedCount++;
+    }
+  }
+
+  recordAuditLog({
+    actorEmail: params.actorEmail,
+    actorRole: params.actorRole,
+    action: 'IMPORT_QUESTIONS_CSV',
+    targetCollection: 'questions',
+    targetId: imported[0]?.id ?? 'csv_batch',
+    summary: `CSV import (${mode}): ${insertedCount} added, ${updatedCount} updated, ${replacedCount} replaced (${parsed.errors.length} skipped)`,
+  });
+  persistState();
+
+  return {
+    importedCount: imported.length,
+    insertedCount,
+    updatedCount,
+    replacedCount,
+    importedQuestions: imported,
+    errors: parsed.errors,
+  };
+}
+
+export function bulkDeleteQuestionsFromStore(params: {
+  ids?: string[];
+  deleteAll?: boolean;
+  subjectId?: string;
+  actorEmail: string;
+  actorRole: AdminRole;
+}): { deletedCount: number; deletedIds: string[] } {
+  const scopeSubject = params.subjectId && params.subjectId !== 'all' ? params.subjectId : null;
+  let deletedIds: string[] = [];
+
+  if (params.deleteAll) {
+    const kept: QuestionFull[] = [];
+    for (const q of dbState.questions) {
+      if (!scopeSubject || q.subjectId === scopeSubject) {
+        deletedIds.push(q.id);
+      } else {
+        kept.push(q);
+      }
+    }
+    dbState.questions = kept;
+  } else {
+    const idSet = new Set(Array.isArray(params.ids) ? params.ids : []);
+    const kept: QuestionFull[] = [];
+    for (const q of dbState.questions) {
+      if (idSet.has(q.id)) {
+        deletedIds.push(q.id);
+      } else {
+        kept.push(q);
+      }
+    }
+    dbState.questions = kept;
+  }
+
+  if (deletedIds.length > 0) {
+    recordAuditLog({
+      actorEmail: params.actorEmail,
+      actorRole: params.actorRole,
+      action: params.deleteAll ? 'DELETE_ALL_QUESTIONS' : 'BULK_DELETE_QUESTIONS',
+      targetCollection: 'questions',
+      targetId: scopeSubject ?? (deletedIds.length === 1 ? deletedIds[0] : 'bulk_questions'),
+      summary: `${params.deleteAll ? 'Deleted all' : 'Bulk deleted'} ${deletedIds.length} questions${scopeSubject ? ` in ${scopeSubject}` : ''}`,
+    });
+    persistState();
+  }
+
+  return { deletedCount: deletedIds.length, deletedIds };
+}
+
+export function restoreDemoQuestionsInStore(params: {
+  actorEmail: string;
+  actorRole: AdminRole;
+}): { restoredCount: number } {
+  const existingIds = new Set(dbState.questions.map((q) => q.id));
+  let restoredCount = 0;
+  for (const seedQ of SEED_QUESTIONS) {
+    if (!existingIds.has(seedQ.id)) {
+      dbState.questions.push(structuredClone(seedQ));
+      restoredCount++;
+    }
+  }
+  recordAuditLog({
+    actorEmail: params.actorEmail,
+    actorRole: params.actorRole,
+    action: 'RESTORE_DEMO_QUESTIONS',
+    targetCollection: 'questions',
+    targetId: 'demo_seed_bank',
+    summary: `Restored ${restoredCount} demonstration sample questions`,
+  });
+  persistState();
+  return { restoredCount };
 }

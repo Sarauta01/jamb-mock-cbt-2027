@@ -21,7 +21,7 @@ import {
   SEED_SUBJECTS,
   SEED_TOPICS,
 } from '../data/demoSeed.ts';
-import { parseQuestionImportCsv } from '../utils/csv.ts';
+import { parseQuestionImportCsv, normalizeStemForMatch } from '../utils/csv.ts';
 import {
   buildExamPaper,
   resolveCombinationSubjects,
@@ -46,17 +46,21 @@ import {
   syncDepartmentToFirestore,
   syncExaminationToFirestore,
   syncGuestRecoveryToFirestore,
+  syncQuestionBankStateToFirestore,
   syncQuestionToFirestore,
   syncResultToFirestore,
   syncSubjectToFirestore,
   syncSystemSettingsToFirestore,
+  syncTopicToFirestore,
 } from './firestoreSync.ts';
 import type {
   ActiveAttemptPayload,
+  AdminAttemptSummary,
   AdministratorRecord,
   AdminRole,
   AttemptAnswerState,
   AuditLogEntry,
+  CsvImportMode,
   Department,
   DepartmentSubjectCombination,
   ExaminationConfig,
@@ -76,6 +80,8 @@ export const BOOTSTRAPPED_OWNER_EMAIL = 'tahirsanialhassan3@gmail.com';
 const STATIC_ATTEMPTS_KEY = 'naijaprep_static_attempts_v1';
 const STATIC_GUESTS_KEY = 'naijaprep_static_guests_v1';
 const GUEST_HISTORY_KEY = 'naijaprep_guest_history_v1';
+const PENDING_SYNC_KEY = 'naijaprep_pending_firestore_sync_v1';
+const SEED_QUESTION_ID_SET = new Set(SEED_QUESTIONS.map((q) => q.id));
 
 export interface CatalogResponse {
   subjects: Subject[];
@@ -105,6 +111,8 @@ export interface AdminOverviewData {
     };
   };
   recentResults: ExaminationResult[];
+  recentAttempts: AdminAttemptSummary[];
+  hiddenSeedCount?: number;
   subjects: Subject[];
   topics: Topic[];
   departments: Department[];
@@ -234,8 +242,80 @@ function toIsoString(val: unknown): string {
   return new Date().toISOString();
 }
 
+type PendingSyncItem =
+  | { type: 'attempt'; payload: ActiveAttemptPayload }
+  | { type: 'result'; payload: ExaminationResult };
+
+function enqueuePendingSync(item: PendingSyncItem): void {
+  const queue = readJsonStorage<PendingSyncItem[]>(PENDING_SYNC_KEY, []);
+  const key = item.type === 'attempt' ? `att:${item.payload.attemptId}` : `res:${item.payload.id}`;
+  const filtered = queue.filter((q) => {
+    const qKey = q.type === 'attempt' ? `att:${q.payload.attemptId}` : `res:${q.payload.id}`;
+    return qKey !== key;
+  });
+  filtered.push(item);
+  writeJsonStorage(PENDING_SYNC_KEY, filtered.slice(-40));
+}
+
+async function flushPendingFirestoreSyncs(): Promise<void> {
+  const queue = readJsonStorage<PendingSyncItem[]>(PENDING_SYNC_KEY, []);
+  if (queue.length === 0) return;
+
+  const remaining: PendingSyncItem[] = [];
+  for (const item of queue) {
+    try {
+      if (item.type === 'attempt') {
+        await syncAttemptStartToFirestore(item.payload);
+      } else {
+        await syncResultToFirestore(item.payload);
+      }
+    } catch {
+      remaining.push(item);
+    }
+  }
+  writeJsonStorage(PENDING_SYNC_KEY, remaining);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    void flushPendingFirestoreSyncs().catch(() => undefined);
+  });
+}
+
+interface QuestionBankStateLocal {
+  hideAllSeedQuestions: boolean;
+  hiddenSeedIds: string[];
+}
+
+async function readQuestionBankStateFromFirestore(): Promise<QuestionBankStateLocal> {
+  try {
+    const snap = await getDoc(doc(db, 'question_bank_state', 'global'));
+    if (snap.exists()) {
+      const d = snap.data();
+      return {
+        hideAllSeedQuestions: Boolean(d.hideAllSeedQuestions),
+        hiddenSeedIds: Array.isArray(d.hiddenSeedIds) ? (d.hiddenSeedIds as string[]) : [],
+      };
+    }
+  } catch {
+    // Offline fallback
+  }
+  return { hideAllSeedQuestions: false, hiddenSeedIds: [] };
+}
+
+function filterVisibleSeedQuestions<T extends { id: string }>(
+  seeds: T[],
+  bankState: QuestionBankStateLocal,
+): T[] {
+  if (bankState.hideAllSeedQuestions) return [];
+  if (bankState.hiddenSeedIds.length === 0) return seeds;
+  const hidden = new Set(bankState.hiddenSeedIds);
+  return seeds.filter((q) => !hidden.has(q.id));
+}
+
 async function loadStaticCatalogFromFirestoreAndSeed(): Promise<{
   subjects: Subject[];
+  topics: Topic[];
   departments: Department[];
   combinations: DepartmentSubjectCombination[];
   questionsPublic: QuestionPublic[];
@@ -243,22 +323,39 @@ async function loadStaticCatalogFromFirestoreAndSeed(): Promise<{
   systemSettings: SystemSettings;
 }> {
   let fsSubjects: Subject[] = [];
+  let fsTopics: Topic[] = [];
   let fsDepartments: Department[] = [];
   let fsCombinations: DepartmentSubjectCombination[] = [];
   let fsQuestions: QuestionPublic[] = [];
   let fsExam: ExaminationConfig | null = null;
   let fsSettings: SystemSettings | null = null;
+  let bankState: QuestionBankStateLocal = { hideAllSeedQuestions: false, hiddenSeedIds: [] };
 
   try {
-    const [subSnap, deptSnap, combSnap, qSnap, examSnap, setSnap] = await Promise.all([
+    const [subSnap, topSnap, deptSnap, combSnap, qSnap, examSnap, setSnap, loadedBankState] = await Promise.all([
       getDocs(query(collection(db, 'subjects'), where('isActive', '==', true))).catch(() => null),
+      getDocs(query(collection(db, 'topics'), where('isActive', '==', true))).catch(() => null),
       getDocs(query(collection(db, 'departments'), where('isActive', '==', true))).catch(() => null),
       getDocs(query(collection(db, 'department_subject_combinations'), where('isActive', '==', true))).catch(() => null),
       getDocs(query(collection(db, 'questions'), where('status', '==', 'published'))).catch(() => null),
       getDocs(query(collection(db, 'examinations'), where('isPublished', '==', true))).catch(() => null),
       getDoc(doc(db, 'system_settings', 'global')).catch(() => null),
+      readQuestionBankStateFromFirestore(),
     ]);
+    bankState = loadedBankState;
 
+    if (topSnap) {
+      fsTopics = topSnap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id || d.id),
+          subjectId: String(data.subjectId || ''),
+          name: String(data.name || ''),
+          isActive: Boolean(data.isActive),
+          createdAt: toIsoString(data.createdAt),
+        };
+      });
+    }
     if (subSnap) {
       fsSubjects = subSnap.docs.map((d) => {
         const data = d.data();
@@ -351,15 +448,16 @@ async function loadStaticCatalogFromFirestoreAndSeed(): Promise<{
     // Offline or Firestore unreachable: bundled demo seed remains active
   }
 
-  const seedPublic: QuestionPublic[] = SEED_QUESTIONS.map(
+  const visibleSeedPublic: QuestionPublic[] = filterVisibleSeedQuestions(SEED_QUESTIONS, bankState).map(
     ({ correctOption: _co, explanation: _exp, ...rest }) => rest,
   );
 
   return {
     subjects: mergeById(SEED_SUBJECTS, fsSubjects),
+    topics: mergeById(SEED_TOPICS, fsTopics),
     departments: mergeById(SEED_DEPARTMENTS, fsDepartments),
     combinations: mergeById(SEED_COMBINATIONS, fsCombinations),
-    questionsPublic: mergeById(seedPublic, fsQuestions),
+    questionsPublic: mergeById(visibleSeedPublic, fsQuestions),
     examination: fsExam ?? DEFAULT_EXAM_CONFIG,
     systemSettings: fsSettings ?? DEFAULT_SYSTEM_SETTINGS,
   };
@@ -383,6 +481,7 @@ function buildStaticQuestionKeyMap(extraKeys: Record<string, QuestionKey> = {}):
 // ------------------------------------------------------------------
 
 export async function fetchCatalogData(): Promise<CatalogResponse> {
+  void flushPendingFirestoreSyncs().catch(() => undefined);
   if (await isBackendAvailable()) {
     const res = await fetch('/api/catalog');
     if (!res.ok) throw new Error('Failed to load examination catalog.');
@@ -485,7 +584,9 @@ export async function startExamSessionData(session: GuestSessionResponse): Promi
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Could not start examination.');
     const attempt = data as ActiveAttemptPayload;
-    void syncAttemptStartToFirestore(attempt).catch(() => undefined);
+    void syncAttemptStartToFirestore(attempt).catch(() => {
+      enqueuePendingSync({ type: 'attempt', payload: attempt });
+    });
     return attempt;
   }
 
@@ -531,7 +632,11 @@ export async function startExamSessionData(session: GuestSessionResponse): Promi
   const attempts = readJsonStorage<Record<string, StoredStaticAttempt>>(STATIC_ATTEMPTS_KEY, {});
   attempts[attemptId] = attempt;
   writeJsonStorage(STATIC_ATTEMPTS_KEY, attempts);
-  void syncAttemptStartToFirestore(attempt).catch(() => undefined);
+  try {
+    await syncAttemptStartToFirestore(attempt);
+  } catch {
+    enqueuePendingSync({ type: 'attempt', payload: attempt });
+  }
   return attempt;
 }
 
@@ -640,7 +745,13 @@ export async function submitExamSessionData(params: {
     if (!res.ok || !data.result) {
       throw new Error(data.error || 'Could not submit examination.');
     }
-    return data.result as ExaminationResult;
+    const serverResult = data.result as ExaminationResult;
+    try {
+      await syncResultToFirestore(serverResult);
+    } catch {
+      enqueuePendingSync({ type: 'result', payload: serverResult });
+    }
+    return serverResult;
   }
 
   const attempts = readJsonStorage<Record<string, StoredStaticAttempt>>(STATIC_ATTEMPTS_KEY, {});
@@ -685,7 +796,12 @@ export async function submitExamSessionData(params: {
     writeJsonStorage(STATIC_GUESTS_KEY, guests);
   }
 
-  void syncResultToFirestore(result).catch(() => undefined);
+  try {
+    await flushPendingFirestoreSyncs();
+    await syncResultToFirestore(result);
+  } catch {
+    enqueuePendingSync({ type: 'result', payload: result });
+  }
   return result;
 }
 
@@ -795,12 +911,35 @@ async function adminFetchServer(token: string, url: string, options: RequestInit
   return json;
 }
 
+function logStaticAdminAudit(
+  admin: { email: string; role: AdminRole },
+  action: string,
+  targetCollection: string,
+  targetId: string,
+  summary: string,
+) {
+  return syncAuditLogToFirestore({
+    id: generateIdClient('log'),
+    actorEmail: admin.email,
+    actorRole: admin.role,
+    action,
+    targetCollection,
+    targetId,
+    summary,
+    createdAt: new Date().toISOString(),
+  }).catch(() => undefined);
+}
+
 export async function loadAdminOverviewData(token: string): Promise<AdminOverviewData> {
+  void flushPendingFirestoreSyncs().catch(() => undefined);
+
   if (await isBackendAvailable()) {
     return (await adminFetchServer(token, '/api/admin/overview')) as AdminOverviewData;
   }
 
   const admin = await verifyStaticAdmin();
+  await flushPendingFirestoreSyncs().catch(() => undefined);
+
   const [
     subSnap,
     topSnap,
@@ -811,9 +950,11 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
     examSnap,
     resSnap,
     attSnap,
+    guestSnap,
     admSnap,
     logSnap,
     setSnap,
+    bankState,
   ] = await Promise.all([
     getDocs(collection(db, 'subjects')).catch(() => null),
     getDocs(collection(db, 'topics')).catch(() => null),
@@ -824,9 +965,11 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
     getDocs(collection(db, 'examinations')).catch(() => null),
     getDocs(collection(db, 'examination_results')).catch(() => null),
     getDocs(collection(db, 'examination_attempts')).catch(() => null),
+    getDocs(collection(db, 'guest_recovery_tokens')).catch(() => null),
     getDocs(collection(db, 'administrators')).catch(() => null),
     getDocs(collection(db, 'audit_logs')).catch(() => null),
     getDoc(doc(db, 'system_settings', 'global')).catch(() => null),
+    readQuestionBankStateFromFirestore(),
   ]);
 
   const subjects = mergeById(
@@ -867,13 +1010,17 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
         return {
           ...qd,
           id,
+          createdAt: toIsoString(qd.createdAt),
+          updatedAt: toIsoString(qd.updatedAt),
           correctOption: k?.correctOption ?? 'A',
           explanation: k?.explanation ?? '',
         };
       })
     : [];
 
-  const questions = mergeById(SEED_QUESTIONS, fsFullQuestions);
+  const visibleSeeds = filterVisibleSeedQuestions(SEED_QUESTIONS, bankState);
+  const hiddenSeedCount = SEED_QUESTIONS.length - visibleSeeds.length;
+  const questions = mergeById(visibleSeeds, fsFullQuestions);
   const examination =
     examSnap && !examSnap.empty
       ? { ...(examSnap.docs[0].data() as ExaminationConfig), id: String(examSnap.docs[0].data().id || examSnap.docs[0].id) }
@@ -888,6 +1035,24 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
     ? resSnap.docs
         .map((d) => d.data() as ExaminationResult)
         .sort((a, b) => (b.examDateIso || '').localeCompare(a.examDateIso || ''))
+    : [];
+
+  const recentAttempts: AdminAttemptSummary[] = attSnap
+    ? attSnap.docs
+        .map((d) => {
+          const ad = d.data();
+          return {
+            id: String(ad.id || d.id),
+            guestId: String(ad.guestId || ''),
+            studentName: String(ad.studentName || 'Guest Student'),
+            departmentName: String(ad.departmentName || ''),
+            status: (ad.status as AdminAttemptSummary['status']) || 'in_progress',
+            totalQuestions: Number(ad.totalQuestions || 0),
+            startedAtMs: Number(ad.startedAtMs || 0),
+            submittedAtMs: typeof ad.submittedAtMs === 'number' ? ad.submittedAtMs : undefined,
+          };
+        })
+        .sort((a, b) => b.startedAtMs - a.startedAtMs)
     : [];
 
   const ownerAdmin: AdministratorRecord = {
@@ -910,7 +1075,19 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
         .slice(0, 100)
     : [];
 
-  const uniqueGuests = new Set(recentResults.map((r) => r.guestId));
+  const uniqueGuests = new Set<string>();
+  for (const r of recentResults) {
+    if (r.guestId) uniqueGuests.add(r.guestId);
+  }
+  for (const a of recentAttempts) {
+    if (a.guestId) uniqueGuests.add(a.guestId);
+  }
+  if (guestSnap) {
+    for (const d of guestSnap.docs) {
+      const gId = String(d.data().guestId || d.id);
+      if (gId) uniqueGuests.add(gId);
+    }
+  }
 
   return {
     admin,
@@ -931,6 +1108,8 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
       },
     },
     recentResults: recentResults.slice(0, 100),
+    recentAttempts: recentAttempts.slice(0, 50),
+    hiddenSeedCount,
     subjects,
     topics,
     departments,
@@ -1119,7 +1298,7 @@ export async function adminToggleSubjectData(token: string, sub: Subject): Promi
     return;
   }
 
-  await verifyStaticAdmin();
+  const admin = await verifyStaticAdmin();
   const nextActive = !sub.isActive;
   const existing = await getDoc(doc(db, 'subjects', sub.id));
   if (existing.exists()) {
@@ -1130,6 +1309,13 @@ export async function adminToggleSubjectData(token: string, sub: Subject): Promi
   } else {
     await syncSubjectToFirestore({ ...sub, isActive: nextActive });
   }
+  await logStaticAdminAudit(
+    admin,
+    'UPDATE_SUBJECT',
+    'subjects',
+    sub.id,
+    `${nextActive ? 'Activated' : 'Deactivated'} subject ${sub.name} (${sub.code})`,
+  );
 }
 
 export async function adminSaveQuestionData(
@@ -1227,6 +1413,27 @@ export async function adminSaveQuestionData(
     };
     await syncQuestionToFirestore(fullQ);
   }
+
+  await logStaticAdminAudit(
+    admin,
+    editingQuestionId ? 'UPDATE_QUESTION' : 'CREATE_QUESTION',
+    'questions',
+    id,
+    `${editingQuestionId ? 'Updated' : 'Created'} ${payload.subjectId} question (${payload.status})`,
+  );
+}
+
+async function deleteFirestoreQuestionDocsChunked(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids)).filter(Boolean);
+  for (let i = 0; i < uniqueIds.length; i += 150) {
+    const chunk = uniqueIds.slice(i, i + 150);
+    const batch = writeBatch(db);
+    for (const qId of chunk) {
+      batch.delete(doc(db, 'questions', qId));
+      batch.delete(doc(db, 'question_keys', qId));
+    }
+    await batch.commit();
+  }
 }
 
 export async function adminDeleteQuestionData(token: string, id: string): Promise<void> {
@@ -1235,63 +1442,389 @@ export async function adminDeleteQuestionData(token: string, id: string): Promis
     return;
   }
 
-  await verifyStaticAdmin();
+  const admin = await verifyStaticAdmin();
   await Promise.all([
     deleteDoc(doc(db, 'questions', id)).catch(() => undefined),
     deleteDoc(doc(db, 'question_keys', id)).catch(() => undefined),
   ]);
+
+  if (SEED_QUESTION_ID_SET.has(id)) {
+    const bankState = await readQuestionBankStateFromFirestore();
+    if (!bankState.hideAllSeedQuestions && !bankState.hiddenSeedIds.includes(id)) {
+      await syncQuestionBankStateToFirestore({
+        hideAllSeedQuestions: false,
+        hiddenSeedIds: [...bankState.hiddenSeedIds, id],
+      });
+    }
+  }
+
+  await logStaticAdminAudit(
+    admin,
+    'DELETE_QUESTION',
+    'questions',
+    id,
+    `Deleted question ${id}`,
+  );
+}
+
+export async function adminBulkDeleteQuestionsData(
+  token: string,
+  params: { ids?: string[]; deleteAll?: boolean; subjectId?: string },
+): Promise<{ deletedCount: number }> {
+  if (await isBackendAvailable()) {
+    return (await adminFetchServer(token, '/api/admin/questions/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })) as { deletedCount: number };
+  }
+
+  const admin = await verifyStaticAdmin();
+  const scopeSubject = params.subjectId && params.subjectId !== 'all' ? params.subjectId : null;
+  const [qSnap, bankState] = await Promise.all([
+    getDocs(collection(db, 'questions')).catch(() => null),
+    readQuestionBankStateFromFirestore(),
+  ]);
+
+  const existingFsDocs = qSnap
+    ? qSnap.docs.map((d) => ({
+        id: String(d.data().id || d.id),
+        subjectId: String(d.data().subjectId || ''),
+      }))
+    : [];
+
+  let deletedCount = 0;
+
+  if (params.deleteAll) {
+    const visibleSeeds = filterVisibleSeedQuestions(SEED_QUESTIONS, bankState);
+    if (!scopeSubject) {
+      const fsIds = existingFsDocs.map((d) => d.id);
+      deletedCount = new Set([...visibleSeeds.map((s) => s.id), ...fsIds]).size;
+      if (fsIds.length > 0) {
+        await deleteFirestoreQuestionDocsChunked(fsIds);
+      }
+      await syncQuestionBankStateToFirestore({
+        hideAllSeedQuestions: true,
+        hiddenSeedIds: [],
+      });
+    } else {
+      const matchingFsIds = existingFsDocs.filter((d) => d.subjectId === scopeSubject).map((d) => d.id);
+      const matchingSeeds = visibleSeeds.filter((s) => s.subjectId === scopeSubject).map((s) => s.id);
+      deletedCount = new Set([...matchingFsIds, ...matchingSeeds]).size;
+      if (matchingFsIds.length > 0) {
+        await deleteFirestoreQuestionDocsChunked(matchingFsIds);
+      }
+      if (matchingSeeds.length > 0 && !bankState.hideAllSeedQuestions) {
+        const mergedHidden = Array.from(new Set([...bankState.hiddenSeedIds, ...matchingSeeds]));
+        await syncQuestionBankStateToFirestore({
+          hideAllSeedQuestions: false,
+          hiddenSeedIds: mergedHidden,
+        });
+      }
+    }
+  } else {
+    const targetIds = Array.from(new Set(params.ids || [])).filter(Boolean);
+    deletedCount = targetIds.length;
+    const fsTargets = targetIds.filter((id) => existingFsDocs.some((d) => d.id === id));
+    if (fsTargets.length > 0) {
+      await deleteFirestoreQuestionDocsChunked(fsTargets);
+    }
+    const seedTargets = targetIds.filter((id) => SEED_QUESTION_ID_SET.has(id));
+    if (seedTargets.length > 0 && !bankState.hideAllSeedQuestions) {
+      const mergedHidden = Array.from(new Set([...bankState.hiddenSeedIds, ...seedTargets]));
+      await syncQuestionBankStateToFirestore({
+        hideAllSeedQuestions: false,
+        hiddenSeedIds: mergedHidden,
+      });
+    }
+  }
+
+  await logStaticAdminAudit(
+    admin,
+    params.deleteAll ? 'DELETE_ALL_QUESTIONS' : 'BULK_DELETE_QUESTIONS',
+    'questions',
+    scopeSubject ?? 'bulk_questions',
+    `${params.deleteAll ? 'Deleted all' : 'Bulk deleted'} ${deletedCount} questions${scopeSubject ? ` in ${scopeSubject}` : ''}`,
+  );
+
+  return { deletedCount };
+}
+
+export async function adminRestoreDemoQuestionsData(
+  token: string,
+): Promise<{ restoredCount: number }> {
+  if (await isBackendAvailable()) {
+    return (await adminFetchServer(token, '/api/admin/questions/restore-demo', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    })) as { restoredCount: number };
+  }
+
+  const admin = await verifyStaticAdmin();
+  const bankState = await readQuestionBankStateFromFirestore();
+  const visibleBefore = filterVisibleSeedQuestions(SEED_QUESTIONS, bankState).length;
+  const restoredCount = SEED_QUESTIONS.length - visibleBefore;
+
+  await syncQuestionBankStateToFirestore({
+    hideAllSeedQuestions: false,
+    hiddenSeedIds: [],
+  });
+
+  await logStaticAdminAudit(
+    admin,
+    'RESTORE_DEMO_QUESTIONS',
+    'questions',
+    'demo_seed_bank',
+    `Restored ${restoredCount} demonstration sample questions`,
+  );
+
+  return { restoredCount };
 }
 
 export async function adminImportCsvData(
   token: string,
   csvText: string,
   isDemo: boolean,
-): Promise<{ importedCount: number; errors: { rowNumber: number; message: string }[] }> {
+  importMode: CsvImportMode = 'upsert',
+): Promise<{
+  importedCount: number;
+  insertedCount?: number;
+  updatedCount?: number;
+  replacedCount?: number;
+  errors: { rowNumber: number; message: string }[];
+}> {
   if (await isBackendAvailable()) {
     return (await adminFetchServer(token, '/api/admin/questions/import-csv', {
       method: 'POST',
-      body: JSON.stringify({ csvText, isDemo }),
-    })) as { importedCount: number; errors: { rowNumber: number; message: string }[] };
+      body: JSON.stringify({ csvText, isDemo, importMode }),
+    })) as {
+      importedCount: number;
+      insertedCount?: number;
+      updatedCount?: number;
+      replacedCount?: number;
+      errors: { rowNumber: number; message: string }[];
+    };
   }
 
   const admin = await verifyStaticAdmin();
-  const subSnap = await getDocs(collection(db, 'subjects')).catch(() => null);
+  const [subSnap, topSnap, qSnap, bankState] = await Promise.all([
+    getDocs(collection(db, 'subjects')).catch(() => null),
+    getDocs(collection(db, 'topics')).catch(() => null),
+    getDocs(collection(db, 'questions')).catch(() => null),
+    readQuestionBankStateFromFirestore(),
+  ]);
+
   const subjects = mergeById(
     SEED_SUBJECTS,
-    subSnap ? subSnap.docs.map((d) => d.data() as Subject) : [],
+    subSnap ? subSnap.docs.map((d) => ({ ...(d.data() as Subject), id: String(d.data().id || d.id) })) : [],
   );
+  const topics = mergeById(
+    SEED_TOPICS,
+    topSnap ? topSnap.docs.map((d) => ({ ...(d.data() as Topic), id: String(d.data().id || d.id) })) : [],
+  );
+
   const subjectCodeToId: Record<string, string> = {};
   for (const s of subjects) {
     subjectCodeToId[s.code.toUpperCase()] = s.id;
   }
 
   const parsed = parseQuestionImportCsv(csvText, subjectCodeToId);
+  if (parsed.validRows.length === 0) {
+    throw new Error(parsed.errors[0]?.message || 'No valid question rows found in CSV.');
+  }
 
-  let importedCount = 0;
+  const existingFsDocs: Array<{ id: string; subjectId: string; stem: string }> = qSnap
+    ? qSnap.docs.map((d) => ({
+        id: String(d.data().id || d.id),
+        subjectId: String(d.data().subjectId || ''),
+        stem: String(d.data().stem || ''),
+      }))
+    : [];
+  const existingFsIds = new Set(existingFsDocs.map((d) => d.id));
+  let visibleSeeds = filterVisibleSeedQuestions(SEED_QUESTIONS, bankState);
+  let replacedCount = 0;
+
+  if (importMode === 'replace_all') {
+    replacedCount = new Set([
+      ...existingFsDocs.map((d) => d.id),
+      ...visibleSeeds.map((s) => s.id),
+    ]).size;
+    if (existingFsDocs.length > 0) {
+      await deleteFirestoreQuestionDocsChunked(existingFsDocs.map((d) => d.id));
+      existingFsIds.clear();
+    }
+    await syncQuestionBankStateToFirestore({
+      hideAllSeedQuestions: true,
+      hiddenSeedIds: [],
+    });
+    visibleSeeds = [];
+  } else if (importMode === 'replace_subjects') {
+    const targetSubjects = new Set(parsed.validRows.map((r) => subjectCodeToId[r.subjectCode.toUpperCase()]));
+    const fsToRemove = existingFsDocs.filter((d) => targetSubjects.has(d.subjectId)).map((d) => d.id);
+    const seedsToRemove = visibleSeeds.filter((s) => targetSubjects.has(s.subjectId)).map((s) => s.id);
+    replacedCount = new Set([...fsToRemove, ...seedsToRemove]).size;
+    if (fsToRemove.length > 0) {
+      await deleteFirestoreQuestionDocsChunked(fsToRemove);
+      for (const rId of fsToRemove) existingFsIds.delete(rId);
+    }
+    if (seedsToRemove.length > 0 && !bankState.hideAllSeedQuestions) {
+      const mergedHidden = Array.from(new Set([...bankState.hiddenSeedIds, ...seedsToRemove]));
+      await syncQuestionBankStateToFirestore({
+        hideAllSeedQuestions: false,
+        hiddenSeedIds: mergedHidden,
+      });
+      const hiddenSet = new Set(mergedHidden);
+      visibleSeeds = SEED_QUESTIONS.filter((s) => !hiddenSet.has(s.id));
+    }
+  }
+
+  // Build active match indexes for upsert mode
+  const existingAll = mergeById(
+    visibleSeeds.map((s) => ({ id: s.id, subjectId: s.subjectId, stem: s.stem })),
+    importMode === 'replace_all'
+      ? []
+      : existingFsDocs.filter((d) => existingFsIds.has(d.id)),
+  );
+  const byIdMap = new Map<string, string>();
+  const byStemMap = new Map<string, string>();
+  for (const item of existingAll) {
+    byIdMap.set(item.id, item.id);
+    byStemMap.set(`${item.subjectId}::${normalizeStemForMatch(item.stem)}`, item.id);
+  }
+
+  const knownTopics = [...topics];
+  const createdTopics: Topic[] = [];
+  const prepared: Array<{ question: QuestionFull; isFsUpdate: boolean }> = [];
+  let insertedCount = 0;
+  let updatedCount = 0;
+
   for (const row of parsed.validRows) {
     const subId = subjectCodeToId[row.subjectCode.toUpperCase()];
     if (!subId) continue;
-    const id = generateIdClient('q_csv');
-    await syncQuestionToFirestore({
-      id,
-      subjectId: subId,
-      topicId: SEED_TOPICS.find((t) => t.subjectId === subId)?.id || 'top_eng_lexis',
-      stem: row.stem,
-      optionA: row.optionA,
-      optionB: row.optionB,
-      optionC: row.optionC,
-      optionD: row.optionD,
-      correctOption: row.correctOption,
-      explanation: row.explanation,
-      imageUrl: row.imageUrl,
-      status: row.status,
-      isDemo,
-      createdBy: admin.email,
+
+    let topic = knownTopics.find(
+      (t) =>
+        t.subjectId === subId &&
+        (t.name.toLowerCase() === row.topicName.toLowerCase() || t.id === row.topicName),
+    );
+    if (!topic) {
+      topic = {
+        id: sanitizeSlugId(`${subId}_${row.topicName}`, 'top'),
+        subjectId: subId,
+        name: row.topicName.slice(0, 140),
+        isActive: true,
+      };
+      knownTopics.push(topic);
+      createdTopics.push(topic);
+    }
+
+    const stemKey = `${subId}::${normalizeStemForMatch(row.stem)}`;
+    let matchedId: string | undefined;
+    if (importMode === 'upsert') {
+      if (row.questionId && byIdMap.has(row.questionId)) {
+        matchedId = row.questionId;
+      } else if (byStemMap.has(stemKey)) {
+        matchedId = byStemMap.get(stemKey);
+      }
+    }
+
+    const id = matchedId || (row.questionId && !existingFsIds.has(row.questionId) ? row.questionId : generateIdClient('q_csv'));
+    const isFsUpdate = existingFsIds.has(id);
+
+    if (matchedId) {
+      updatedCount++;
+    } else {
+      insertedCount++;
+      byIdMap.set(id, id);
+      byStemMap.set(stemKey, id);
+    }
+
+    prepared.push({
+      question: {
+        id,
+        subjectId: subId,
+        topicId: topic.id,
+        stem: row.stem,
+        optionA: row.optionA,
+        optionB: row.optionB,
+        optionC: row.optionC,
+        optionD: row.optionD,
+        correctOption: row.correctOption,
+        explanation: row.explanation,
+        imageUrl: row.imageUrl,
+        status: row.status,
+        isDemo,
+        createdBy: admin.email,
+      },
+      isFsUpdate,
     });
-    importedCount++;
   }
 
-  return { importedCount, errors: parsed.errors };
+  for (const newTopic of createdTopics) {
+    await syncTopicToFirestore(newTopic).catch(() => undefined);
+  }
+
+  for (let i = 0; i < prepared.length; i += 150) {
+    const chunk = prepared.slice(i, i + 150);
+    const batch = writeBatch(db);
+    for (const { question: q, isFsUpdate } of chunk) {
+      if (isFsUpdate) {
+        batch.update(doc(db, 'questions', q.id), {
+          subjectId: q.subjectId,
+          topicId: q.topicId,
+          stem: q.stem,
+          optionA: q.optionA,
+          optionB: q.optionB,
+          optionC: q.optionC,
+          optionD: q.optionD,
+          imageUrl: q.imageUrl || '',
+          status: q.status,
+          isDemo: q.isDemo,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(doc(db, 'questions', q.id), {
+          id: q.id,
+          subjectId: q.subjectId,
+          topicId: q.topicId,
+          stem: q.stem,
+          optionA: q.optionA,
+          optionB: q.optionB,
+          optionC: q.optionC,
+          optionD: q.optionD,
+          imageUrl: q.imageUrl || '',
+          status: q.status,
+          isDemo: q.isDemo,
+          createdBy: q.createdBy || admin.email,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.set(doc(db, 'question_keys', q.id), {
+        questionId: q.id,
+        correctOption: q.correctOption,
+        explanation: q.explanation || '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+
+  const importedCount = prepared.length;
+  await logStaticAdminAudit(
+    admin,
+    'IMPORT_QUESTIONS_CSV',
+    'questions',
+    prepared[0]?.question.id ?? 'csv_batch',
+    `CSV import (${importMode}): ${insertedCount} added, ${updatedCount} updated, ${replacedCount} replaced (${parsed.errors.length} skipped)`,
+  );
+
+  return {
+    importedCount,
+    insertedCount,
+    updatedCount,
+    replacedCount,
+    errors: parsed.errors,
+  };
 }
 
 export async function adminSaveExamConfigData(
@@ -1315,7 +1848,7 @@ export async function adminSaveExamConfigData(
     return;
   }
 
-  await verifyStaticAdmin();
+  const admin = await verifyStaticAdmin();
   const totalQuestions = payload.englishQuestionCount + payload.otherSubjectQuestionCount * 3;
   const exam: ExaminationConfig = {
     id: DEFAULT_EXAM_CONFIG.id,
@@ -1328,6 +1861,13 @@ export async function adminSaveExamConfigData(
     isPublished: payload.isPublished,
   };
   await syncExaminationToFirestore(exam);
+  await logStaticAdminAudit(
+    admin,
+    'UPDATE_EXAM_CONFIG',
+    'examinations',
+    exam.id,
+    `Updated exam config: ${exam.totalQuestions} questions, ${exam.durationMinutes} min, published=${exam.isPublished}`,
+  );
 }
 
 export async function adminSearchReportsData(
@@ -1390,6 +1930,14 @@ export async function adminSaveAdministratorData(
       isActive: payload.isActive,
     });
   }
+
+  await logStaticAdminAudit(
+    admin,
+    'UPSERT_ADMINISTRATOR',
+    'administrators',
+    email,
+    `Set administrator ${email} role=${payload.role} active=${payload.isActive}`,
+  );
 }
 
 export async function adminSaveSettingsData(
@@ -1411,8 +1959,16 @@ export async function adminSaveSettingsData(
   if (admin.role !== 'super_admin') {
     throw new Error('Only a Super Administrator can update system retention settings.');
   }
+  const days = Math.max(1, Math.min(365, Number(payload.retentionDays)));
   await syncSystemSettingsToFirestore({
     ...DEFAULT_SYSTEM_SETTINGS,
-    retentionDays: Math.max(1, Math.min(365, Number(payload.retentionDays))),
+    retentionDays: days,
   });
+  await logStaticAdminAudit(
+    admin,
+    'UPDATE_SYSTEM_SETTINGS',
+    'system_settings',
+    'global',
+    `Updated platform retention policy to ${days} days`,
+  );
 }

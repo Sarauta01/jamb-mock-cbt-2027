@@ -8,6 +8,8 @@ import {
   LogOut,
   Plus,
   Printer,
+  RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   Trash2,
@@ -15,18 +17,13 @@ import {
 } from 'lucide-react';
 import { auth } from '../firebase.ts';
 import type {
-  AdministratorRecord,
-  AuditLogEntry,
+  CsvImportMode,
   Department,
-  DepartmentSubjectCombination,
-  ExaminationConfig,
   ExaminationResult,
   OptionLetter,
   QuestionFull,
   QuestionStatus,
   Subject,
-  SystemSettings,
-  Topic,
 } from '../types/cbt.ts';
 import {
   buildQuestionExportCsv,
@@ -35,8 +32,10 @@ import {
 } from '../utils/csv.ts';
 import {
   adminAddSubjectData,
+  adminBulkDeleteQuestionsData,
   adminDeleteQuestionData,
   adminImportCsvData,
+  adminRestoreDemoQuestionsData,
   adminSaveAdministratorData,
   adminSaveDepartmentData,
   adminSaveExamConfigData,
@@ -112,6 +111,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [previewQuestion, setPreviewQuestion] = useState<QuestionFull | null>(null);
   const [csvImportText, setCsvImportText] = useState('');
   const [csvImportDemo, setCsvImportDemo] = useState(false);
+  const [csvImportMode, setCsvImportMode] = useState<CsvImportMode>('upsert');
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState<Set<string>>(new Set());
+  const [confirmDeleteMode, setConfirmDeleteMode] = useState<'selected' | 'all' | null>(null);
+  const [busyAction, setBusyAction] = useState(false);
+  const [showAllQuestions, setShowAllQuestions] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
 
   const [examTitle, setExamTitle] = useState('');
   const [examDuration, setExamDuration] = useState(120);
@@ -141,8 +146,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     return unsub;
   }, []);
 
-  const loadAdminOverview = async (token: string) => {
-    setLoadingData(true);
+  const loadAdminOverview = async (token: string, silent = false) => {
+    if (!silent) setLoadingData(true);
     setAuthError('');
     try {
       const overview = await loadAdminOverviewData(token);
@@ -154,11 +159,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       setExamPublished(overview.examination.isPublished);
       setRetentionDays(overview.systemSettings.retentionDays);
       setReports(overview.recentResults);
+      setLastRefreshedAt(new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setSelectedQuestionIds((prev) => {
+        if (prev.size === 0) return prev;
+        const validIds = new Set(overview.questions.map((q) => q.id));
+        const next = new Set<string>();
+        prev.forEach((id) => {
+          if (validIds.has(id)) next.add(id);
+        });
+        return next;
+      });
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to load administrator dashboard.');
-      setData(null);
+      if (!silent) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to load administrator dashboard.');
+        setData(null);
+      }
     } finally {
-      setLoadingData(false);
+      if (!silent) setLoadingData(false);
     }
   };
 
@@ -188,19 +205,72 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
 
   const showToast = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
-    window.setTimeout(() => setFeedback(null), 5000);
+    window.setTimeout(() => setFeedback(null), 6000);
   };
 
   // Filtered Questions
-  const filteredQuestions = useMemo(() => {
+  const allFilteredQuestions = useMemo(() => {
     if (!data) return [];
     const search = qSearch.trim().toLowerCase();
     return data.questions
       .filter((q) => (qFilterSubject === 'all' ? true : q.subjectId === qFilterSubject))
       .filter((q) => (qFilterStatus === 'all' ? true : q.status === qFilterStatus))
-      .filter((q) => (!search ? true : q.stem.toLowerCase().includes(search)))
-      .slice(0, 80);
+      .filter((q) => (!search ? true : q.stem.toLowerCase().includes(search) || q.id.toLowerCase().includes(search)));
   }, [data, qFilterSubject, qFilterStatus, qSearch]);
+
+  const filteredQuestions = useMemo(() => {
+    return showAllQuestions ? allFilteredQuestions : allFilteredQuestions.slice(0, 100);
+  }, [allFilteredQuestions, showAllQuestions]);
+
+  const dashboardExamActivity = useMemo(() => {
+    if (!data) return [];
+    const resultByAttemptId = new Map<string, ExaminationResult>();
+    for (const r of data.recentResults) {
+      resultByAttemptId.set(r.attemptId, r);
+    }
+
+    const rows: Array<{
+      key: string;
+      studentName: string;
+      departmentName: string;
+      statusLabel: 'Submitted' | 'Time Expired' | 'In Progress';
+      scoreText: string;
+      timestampIso: string;
+    }> = [];
+
+    for (const r of data.recentResults) {
+      rows.push({
+        key: `res_${r.id}`,
+        studentName: r.studentName,
+        departmentName: r.departmentName,
+        statusLabel: r.submissionReason === 'time_expired' ? 'Time Expired' : 'Submitted',
+        scoreText: `${r.practiceScore}/${r.totalQuestions} (${r.percentage}%)`,
+        timestampIso: r.examDateIso,
+      });
+    }
+
+    for (const att of data.recentAttempts || []) {
+      if (!resultByAttemptId.has(att.id)) {
+        rows.push({
+          key: `att_${att.id}`,
+          studentName: att.studentName,
+          departmentName: att.departmentName,
+          statusLabel:
+            att.status === 'in_progress'
+              ? 'In Progress'
+              : att.status === 'expired'
+              ? 'Time Expired'
+              : 'Submitted',
+          scoreText: att.status === 'in_progress' ? `${att.totalQuestions} Qs (active)` : 'Pending sync',
+          timestampIso: new Date(att.submittedAtMs || att.startedAtMs || Date.now()).toISOString(),
+        });
+      }
+    }
+
+    return rows
+      .sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
+      .slice(0, 50);
+  }, [data]);
 
   const subjectTopics = useMemo(() => {
     if (!data) return [];
@@ -306,27 +376,91 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     if (!idToken) return;
     try {
       await adminDeleteQuestionData(idToken, id);
+      setSelectedQuestionIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       showToast('ok', 'Question deleted.');
-      await loadAdminOverview(idToken);
+      await loadAdminOverview(idToken, true);
       onCatalogUpdated();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Delete failed.');
     }
   };
 
+  const handleConfirmBulkDelete = async () => {
+    if (!idToken || !confirmDeleteMode) return;
+    setBusyAction(true);
+    try {
+      if (confirmDeleteMode === 'selected') {
+        const ids = Array.from(selectedQuestionIds);
+        const res = await adminBulkDeleteQuestionsData(idToken, { ids });
+        setSelectedQuestionIds(new Set());
+        showToast('ok', `Deleted ${res.deletedCount} selected question(s).`);
+      } else {
+        const res = await adminBulkDeleteQuestionsData(idToken, {
+          deleteAll: true,
+          subjectId: qFilterSubject,
+        });
+        setSelectedQuestionIds(new Set());
+        showToast(
+          'ok',
+          `Deleted all ${res.deletedCount} question(s)${qFilterSubject !== 'all' ? ' in selected subject' : ' from the bank'}.`,
+        );
+      }
+      setConfirmDeleteMode(null);
+      await loadAdminOverview(idToken, true);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Bulk delete failed.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleRestoreDemoQuestions = async () => {
+    if (!idToken) return;
+    setBusyAction(true);
+    try {
+      const res = await adminRestoreDemoQuestionsData(idToken);
+      showToast('ok', `Restored ${res.restoredCount} demonstration questions.`);
+      await loadAdminOverview(idToken, true);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Could not restore demo questions.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleImportCsv = async () => {
     if (!idToken) return;
+    setBusyAction(true);
     try {
-      const res = await adminImportCsvData(idToken, csvImportText, csvImportDemo);
+      const res = await adminImportCsvData(idToken, csvImportText, csvImportDemo, csvImportMode);
       setCsvImportText('');
+      const parts: string[] = [];
+      if (typeof res.updatedCount === 'number' && res.updatedCount > 0) {
+        parts.push(`${res.updatedCount} updated`);
+      }
+      if (typeof res.insertedCount === 'number' && res.insertedCount > 0) {
+        parts.push(`${res.insertedCount} added`);
+      }
+      if (typeof res.replacedCount === 'number' && res.replacedCount > 0) {
+        parts.push(`${res.replacedCount} previous removed`);
+      }
+      const detail = parts.length > 0 ? parts.join(', ') : `${res.importedCount} processed`;
       showToast(
         'ok',
-        `Imported ${res.importedCount} questions.${res.errors?.length ? ` (${res.errors.length} skipped)` : ''}`,
+        `CSV Import complete: ${detail}.${res.errors?.length ? ` (${res.errors.length} skipped)` : ''}`,
       );
-      await loadAdminOverview(idToken);
+      await loadAdminOverview(idToken, true);
       onCatalogUpdated();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'CSV import failed.');
+    } finally {
+      setBusyAction(false);
     }
   };
 
@@ -482,14 +616,29 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleSignOut()}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-          Sign Out
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {lastRefreshedAt && (
+            <span className="text-xs text-slate-500 font-mono-tabular">
+              Synced {lastRefreshedAt}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => idToken && void loadAdminOverview(idToken, true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            Refresh Data
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            Sign Out
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -523,7 +672,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
             type="button"
             role="tab"
             aria-selected={activeTab === tab.id}
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => {
+              setActiveTab(tab.id);
+              if (idToken && (tab.id === 'overview' || tab.id === 'reports' || tab.id === 'security')) {
+                void loadAdminOverview(idToken, true);
+              }
+            }}
             className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === tab.id
                 ? 'bg-emerald-800 text-white'
@@ -576,39 +730,88 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           </div>
 
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200">
-              <h2 className="text-base font-bold text-slate-900">Recent Examination Activity</h2>
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900">
+                Recent Examination Activity ({dashboardExamActivity.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setActiveTab('reports')}
+                className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+              >
+                Open Full Practice Reports
+              </button>
             </div>
-            {data.recentResults.length === 0 ? (
+            {dashboardExamActivity.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
-                No student examination attempts have been submitted yet.
+                No student examination attempts have been recorded yet.
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 sticky top-0">
                     <tr>
                       <th className="px-4 py-3 font-semibold">Student</th>
                       <th className="px-4 py-3 font-semibold">Department</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
                       <th className="px-4 py-3 font-semibold text-right">Score</th>
                       <th className="px-4 py-3 font-semibold text-right">Date</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {data.recentResults.slice(0, 10).map((r) => (
-                      <tr key={r.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-3 font-medium text-slate-900">{r.studentName}</td>
-                        <td className="px-4 py-3 text-slate-600">{r.departmentName}</td>
+                    {dashboardExamActivity.map((item) => (
+                      <tr key={item.key} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-medium text-slate-900">{item.studentName}</td>
+                        <td className="px-4 py-3 text-slate-600">{item.departmentName}</td>
+                        <td className="px-4 py-3 text-xs font-semibold text-slate-700">
+                          {item.statusLabel}
+                        </td>
                         <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-emerald-800">
-                          {r.practiceScore}/{r.totalQuestions} ({r.percentage}%)
+                          {item.scoreText}
                         </td>
                         <td className="px-4 py-3 text-right font-mono-tabular text-xs text-slate-500">
-                          {new Date(r.examDateIso).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}
+                          {new Date(item.timestampIso).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </section>
+
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900">
+                Recent Administrative Activity ({data.auditLogs.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setActiveTab('security')}
+                className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+              >
+                View All Audit Logs
+              </button>
+            </div>
+            {data.auditLogs.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No administrative audit events recorded yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 max-h-[340px] overflow-y-auto">
+                {data.auditLogs.slice(0, 25).map((log) => (
+                  <div key={log.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <div className="space-y-0.5">
+                      <p className="text-slate-900 font-medium">{log.summary}</p>
+                      <p className="text-xs text-slate-500 font-mono-tabular">
+                        {log.action} · {log.actorEmail}
+                      </p>
+                    </div>
+                    <span className="text-xs text-slate-500 font-mono-tabular">
+                      {new Date(log.createdAt).toLocaleString('en-NG', { dateStyle: 'short', timeStyle: 'short' })}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
           </section>
@@ -1015,7 +1218,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-base font-bold text-slate-900">CSV Bulk Question Import</h2>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       onClick={() =>
@@ -1030,8 +1233,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                       type="button"
                       onClick={() => {
                         const codeMap: Record<string, string> = {};
+                        const topicMap: Record<string, string> = {};
                         data.subjects.forEach((s) => (codeMap[s.id] = s.code));
-                        downloadTextFile('naijaprep-question-bank.csv', buildQuestionExportCsv(data.questions, codeMap));
+                        data.topics.forEach((t) => (topicMap[t.id] = t.name));
+                        downloadTextFile(
+                          'naijaprep-question-bank.csv',
+                          buildQuestionExportCsv(data.questions, codeMap, topicMap),
+                        );
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
                     >
@@ -1040,9 +1248,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                   </div>
                 </div>
                 <p className="text-xs text-slate-600">
-                  Upload or paste original, authorized questions using the CSV template columns
-                  (`subject_code, topic_name, stem, option_a, option_b, option_c, option_d, correct_option, explanation, image_url, status`).
+                  Export, edit, or insert questions via CSV. Exported rows include `question_id` so re-importing updates
+                  matching questions in place, or choose a replacement mode below.
                 </p>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Import Behaviour Mode
+                  </label>
+                  <select
+                    aria-label="CSV Import Mode"
+                    value={csvImportMode}
+                    onChange={(e) => setCsvImportMode(e.target.value as CsvImportMode)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium bg-white text-slate-800"
+                  >
+                    <option value="upsert">Update matching questions &amp; add new (Recommended)</option>
+                    <option value="replace_subjects">Replace existing questions in imported subjects</option>
+                    <option value="replace_all">Replace entire question bank with this CSV</option>
+                  </select>
+                </div>
+
                 <input
                   type="file"
                   accept=".csv,text/csv"
@@ -1074,103 +1299,246 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                   </label>
                   <button
                     type="button"
-                    disabled={!csvImportText.trim()}
+                    disabled={!csvImportText.trim() || busyAction}
                     onClick={() => void handleImportCsv()}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                   >
                     <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
-                    Import CSV Questions
+                    {busyAction ? 'Importing...' : 'Import CSV Questions'}
                   </button>
                 </div>
               </div>
 
               {/* Filter & Browse Questions */}
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="p-4 border-b border-slate-200 flex flex-wrap items-center gap-2.5">
-                  <input
-                    type="search"
-                    value={qSearch}
-                    onChange={(e) => setQSearch(e.target.value)}
-                    placeholder="Search question stems..."
-                    className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
-                  <select
-                    value={qFilterSubject}
-                    onChange={(e) => setQFilterSubject(e.target.value)}
-                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
-                  >
-                    <option value="all">All Subjects</option>
-                    {data.subjects.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.code}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={qFilterStatus}
-                    onChange={(e) => setQFilterStatus(e.target.value)}
-                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
-                  >
-                    <option value="all">All Statuses</option>
-                    <option value="published">Published</option>
-                    <option value="approved">Approved</option>
-                    <option value="draft">Draft</option>
-                    <option value="archived">Archived</option>
-                  </select>
+                <div className="p-4 border-b border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <input
+                      type="search"
+                      value={qSearch}
+                      onChange={(e) => setQSearch(e.target.value)}
+                      placeholder="Search question stems or IDs..."
+                      className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                    <select
+                      aria-label="Filter by subject"
+                      value={qFilterSubject}
+                      onChange={(e) => {
+                        setQFilterSubject(e.target.value);
+                        setSelectedQuestionIds(new Set());
+                        setConfirmDeleteMode(null);
+                      }}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                    >
+                      <option value="all">All Subjects</option>
+                      {data.subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.code}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter by status"
+                      value={qFilterStatus}
+                      onChange={(e) => {
+                        setQFilterStatus(e.target.value);
+                        setSelectedQuestionIds(new Set());
+                      }}
+                      className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                    >
+                      <option value="all">All Statuses</option>
+                      <option value="published">Published</option>
+                      <option value="approved">Approved</option>
+                      <option value="draft">Draft</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </div>
+
+                  {/* Admin-Only Bulk Selection & Delete Toolbar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={
+                            filteredQuestions.length > 0 &&
+                            filteredQuestions.every((q) => selectedQuestionIds.has(q.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedQuestionIds(new Set(filteredQuestions.map((q) => q.id)));
+                            } else {
+                              setSelectedQuestionIds(new Set());
+                            }
+                          }}
+                        />
+                        Select All ({filteredQuestions.length})
+                      </label>
+                      <span className="text-xs text-slate-500 font-mono-tabular">
+                        {selectedQuestionIds.size} selected · {allFilteredQuestions.length} matching
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedQuestionIds.size > 0 && (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => setConfirmDeleteMode('selected')}
+                          className="inline-flex items-center gap-1 rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          Delete Selected ({selectedQuestionIds.size})
+                        </button>
+                      )}
+                      {data.questions.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => setConfirmDeleteMode('all')}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          {qFilterSubject === 'all' ? 'Delete All Questions' : 'Delete All in Subject'}
+                        </button>
+                      )}
+                      {(data.hiddenSeedCount ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void handleRestoreDemoQuestions()}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          Restore Demo ({data.hiddenSeedCount})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {confirmDeleteMode && (
+                    <div
+                      role="alertdialog"
+                      aria-label="Confirm question deletion"
+                      className="rounded-lg bg-red-50 border border-red-200 p-3 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <p className="text-xs font-medium text-red-900">
+                        {confirmDeleteMode === 'selected'
+                          ? `Permanently delete ${selectedQuestionIds.size} selected question(s)? Students will no longer receive them in mock exams.`
+                          : qFilterSubject === 'all'
+                          ? `Permanently delete ALL ${data.questions.length} questions from the Question Bank?`
+                          : `Permanently delete ALL questions in ${
+                              data.subjects.find((s) => s.id === qFilterSubject)?.name ?? qFilterSubject
+                            }?`}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => setConfirmDeleteMode(null)}
+                          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void handleConfirmBulkDelete()}
+                          className="rounded-md bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          {busyAction ? 'Deleting...' : 'Confirm Delete'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                <div className="divide-y divide-slate-200 max-h-[480px] overflow-y-auto">
-                  {filteredQuestions.map((q) => (
-                    <div key={q.id} className="p-4 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-mono-tabular text-slate-500">
-                          {q.subjectId.toUpperCase()} · {q.status.toUpperCase()}
-                          {q.isDemo ? ' · DEMO' : ''} · Answer: {q.correctOption}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setPreviewQuestion(q)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                            Preview
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingQuestionId(q.id);
-                              setQSubjectId(q.subjectId);
-                              setQTopicId(q.topicId);
-                              setQStem(q.stem);
-                              setQOptA(q.optionA);
-                              setQOptB(q.optionB);
-                              setQOptC(q.optionC);
-                              setQOptD(q.optionD);
-                              setQCorrect(q.correctOption);
-                              setQExplanation(q.explanation);
-                              setQImageUrl(q.imageUrl || '');
-                              setQStatus(q.status);
-                              setQIsDemo(q.isDemo);
-                            }}
-                            className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteQuestion(q.id)}
-                            aria-label={`Delete question ${q.id}`}
-                            className="text-xs font-semibold text-red-700 hover:underline cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                <div className="divide-y divide-slate-200 max-h-[520px] overflow-y-auto">
+                  {filteredQuestions.length === 0 ? (
+                    <div className="p-8 text-center text-sm text-slate-500">
+                      No questions match your current filters. Import a CSV or add an original question.
+                    </div>
+                  ) : (
+                    filteredQuestions.map((q) => (
+                      <div key={q.id} className="p-4 flex items-start gap-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select question ${q.id}`}
+                          checked={selectedQuestionIds.has(q.id)}
+                          onChange={(e) => {
+                            setSelectedQuestionIds((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) next.add(q.id);
+                              else next.delete(q.id);
+                              return next;
+                            });
+                          }}
+                          className="mt-1 cursor-pointer"
+                        />
+                        <div className="flex-1 min-w-0 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-mono-tabular text-slate-500">
+                              {q.subjectId.toUpperCase()} · {q.status.toUpperCase()}
+                              {q.isDemo ? ' · DEMO' : ''} · Answer: {q.correctOption}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewQuestion(q)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                Preview
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingQuestionId(q.id);
+                                  setQSubjectId(q.subjectId);
+                                  setQTopicId(q.topicId);
+                                  setQStem(q.stem);
+                                  setQOptA(q.optionA);
+                                  setQOptB(q.optionB);
+                                  setQOptC(q.optionC);
+                                  setQOptD(q.optionD);
+                                  setQCorrect(q.correctOption);
+                                  setQExplanation(q.explanation);
+                                  setQImageUrl(q.imageUrl || '');
+                                  setQStatus(q.status);
+                                  setQIsDemo(q.isDemo);
+                                }}
+                                className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteQuestion(q.id)}
+                                aria-label={`Delete question ${q.id}`}
+                                className="text-xs font-semibold text-red-700 hover:underline cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <p className="text-sm text-slate-900 line-clamp-2">{q.stem}</p>
                         </div>
                       </div>
-                      <p className="text-sm text-slate-900 line-clamp-2">{q.stem}</p>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
+
+                {allFilteredQuestions.length > filteredQuestions.length && (
+                  <div className="p-3 border-t border-slate-200 bg-slate-50 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllQuestions(true)}
+                      className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+                    >
+                      Show all {allFilteredQuestions.length} matching questions
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>

@@ -5,6 +5,18 @@ export type AdminRole = 'super_admin' | 'content_manager';
 export type AttemptStatus = 'in_progress' | 'submitted' | 'expired';
 export type SubmissionReason = 'manual' | 'time_expired';
 export type ReviewOutcome = 'correct' | 'incorrect' | 'unanswered';
+export type CsvImportMode = 'upsert' | 'replace_subjects' | 'replace_all';
+
+export interface AdminAttemptSummary {
+  id: string;
+  guestId: string;
+  studentName: string;
+  departmentName: string;
+  status: AttemptStatus;
+  totalQuestions: number;
+  startedAtMs: number;
+  submittedAtMs?: number;
+}
 
 export interface Subject {
   id: string;

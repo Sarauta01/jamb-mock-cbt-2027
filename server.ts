@@ -8,21 +8,26 @@ import { createServer as createViteServer } from 'vite';
 import { createRateLimiter } from './server/rateLimiter.ts';
 import {
   BOOTSTRAPPED_OWNER_EMAIL,
+  bulkDeleteQuestionsFromStore,
   createGuestSessionRecord,
   finalizeAttemptOnServer,
   generateEntityId,
   getActiveAttemptStatus,
   getDbState,
   hashRecoveryCode,
+  importQuestionsCsvToStore,
   persistState,
   recordAuditLog,
+  restoreDemoQuestionsInStore,
   signToken,
   startFullUtmeAttempt,
   verifySignedToken,
 } from './server/store.ts';
 import type {
+  AdminAttemptSummary,
   AdminRole,
   AttemptAnswerState,
+  CsvImportMode,
   Department,
   DepartmentSubjectCombination,
   ExaminationConfig,
@@ -31,7 +36,6 @@ import type {
   QuestionStatus,
   Subject,
 } from './src/types/cbt.ts';
-import { parseQuestionImportCsv } from './src/utils/csv.ts';
 import { validateDepartmentCombination } from './src/utils/examLogic.ts';
 import {
   isValidEntityId,
@@ -480,7 +484,18 @@ async function startServer() {
     const allResults = Object.values(state.results).sort((a, b) =>
       b.examDateIso > a.examDateIso ? 1 : -1,
     );
-    const allAttempts = Object.values(state.attempts);
+    const allAttempts = Object.values(state.attempts)
+      .sort((a, b) => b.startedAtMs - a.startedAtMs);
+    const recentAttempts: AdminAttemptSummary[] = allAttempts.slice(0, 50).map((a) => ({
+      id: a.id,
+      guestId: a.guestId,
+      studentName: a.studentName,
+      departmentName: a.departmentName,
+      status: a.status,
+      totalQuestions: a.totalQuestions,
+      startedAtMs: a.startedAtMs,
+      submittedAtMs: a.submittedAtMs,
+    }));
     const guestCount = Object.keys(state.guestsByTokenHash).length;
 
     const questionStats = {
@@ -503,7 +518,8 @@ async function startServer() {
         activeDepartments: state.departments.filter((d) => d.isActive).length,
         activeSubjects: state.subjects.filter((s) => s.isActive).length,
       },
-      recentResults: allResults.slice(0, 20),
+      recentResults: allResults.slice(0, 50),
+      recentAttempts,
       subjects: state.subjects,
       topics: state.topics,
       departments: state.departments,
@@ -833,84 +849,60 @@ async function startServer() {
     res.json({ deleted: true, id: removed.id });
   });
 
+  app.post('/api/admin/questions/bulk-delete', requireAdmin, (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : undefined;
+    const deleteAll = Boolean(req.body?.deleteAll);
+    const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId : undefined;
+
+    if (!deleteAll && (!ids || ids.length === 0)) {
+      res.status(400).json({ error: 'Select at least one question to delete.' });
+      return;
+    }
+
+    const result = bulkDeleteQuestionsFromStore({
+      ids,
+      deleteAll,
+      subjectId,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/admin/questions/restore-demo', requireAdmin, (req, res) => {
+    const result = restoreDemoQuestionsInStore({
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    res.json(result);
+  });
+
   app.post('/api/admin/questions/import-csv', requireAdmin, (req, res) => {
     const csvText = typeof req.body?.csvText === 'string' ? req.body.csvText : '';
     const markAsDemo = Boolean(req.body?.isDemo);
+    const rawMode = String(req.body?.importMode || 'upsert');
+    const importMode: CsvImportMode =
+      rawMode === 'replace_all' || rawMode === 'replace_subjects' ? rawMode : 'upsert';
+
     if (!csvText.trim()) {
       res.status(400).json({ error: 'CSV content is empty.' });
       return;
     }
 
-    const state = getDbState();
-    const codeMap: Record<string, string> = {};
-    for (const s of state.subjects) {
-      codeMap[s.code.toUpperCase()] = s.id;
-    }
+    const result = importQuestionsCsvToStore({
+      csvText,
+      isDemo: markAsDemo,
+      importMode,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
 
-    const parsed = parseQuestionImportCsv(csvText, codeMap);
-    if (parsed.validRows.length === 0) {
-      res.status(400).json({
-        error: 'No valid question rows found in CSV.',
-        errors: parsed.errors,
-      });
+    if ('error' in result) {
+      res.status(400).json(result);
       return;
     }
 
-    const now = new Date().toISOString();
-    const imported: QuestionFull[] = [];
-
-    for (const row of parsed.validRows) {
-      const subjectId = codeMap[row.subjectCode];
-      let topic = state.topics.find(
-        (t) => t.subjectId === subjectId && t.name.toLowerCase() === row.topicName.toLowerCase(),
-      );
-      if (!topic) {
-        topic = {
-          id: sanitizeSlugId(`${subjectId}_${row.topicName}`, 'top'),
-          subjectId,
-          name: row.topicName.slice(0, 140),
-          isActive: true,
-          createdAt: now,
-        };
-        state.topics.push(topic);
-      }
-
-      const q: QuestionFull = {
-        id: generateEntityId('q'),
-        subjectId,
-        topicId: topic.id,
-        stem: row.stem,
-        optionA: row.optionA,
-        optionB: row.optionB,
-        optionC: row.optionC,
-        optionD: row.optionD,
-        correctOption: row.correctOption,
-        explanation: row.explanation,
-        imageUrl: row.imageUrl,
-        status: row.status,
-        isDemo: markAsDemo,
-        createdBy: req.adminUser!.email,
-        createdAt: now,
-        updatedAt: now,
-      };
-      state.questions.unshift(q);
-      imported.push(q);
-    }
-
-    recordAuditLog({
-      actorEmail: req.adminUser!.email,
-      actorRole: req.adminUser!.role,
-      action: 'IMPORT_QUESTIONS_CSV',
-      targetCollection: 'questions',
-      targetId: imported[0]?.id ?? 'batch',
-      summary: `Imported ${imported.length} questions via CSV (${parsed.errors.length} skipped rows)`,
-    });
-    persistState();
-    res.json({
-      importedCount: imported.length,
-      importedQuestions: imported,
-      errors: parsed.errors,
-    });
+    res.json(result);
   });
 
   // Examination Config

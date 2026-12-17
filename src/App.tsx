@@ -20,7 +20,6 @@ import {
   getAttemptStatusData,
   startExamSessionData,
 } from './services/cbtClient.ts';
-import { syncResultToFirestore } from './services/firestoreSync.ts';
 import type {
   ActiveAttemptPayload,
   Department,
@@ -169,7 +168,6 @@ export default function App() {
       return next;
     });
     setRoute('result');
-    void syncResultToFirestore(result).catch(() => undefined);
   };
 
   const handleNavigate = (nextRoute: AppRoute) => {

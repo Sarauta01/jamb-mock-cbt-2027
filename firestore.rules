@@ -275,6 +275,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidQuestionBankState(data) {
+      return data.keys().hasAll(['id', 'hideAllSeedQuestions', 'hiddenSeedIds', 'isPublic', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'hideAllSeedQuestions', 'hiddenSeedIds', 'isPublic', 'updatedAt'])
+        && isValidId(data.id)
+        && data.hideAllSeedQuestions is bool
+        && data.hiddenSeedIds is list && data.hiddenSeedIds.size() <= 600
+        && (data.hiddenSeedIds.size() == 0 || data.hiddenSeedIds[0] is string)
+        && data.isPublic is bool
+        && data.updatedAt is timestamp;
+    }
+
     // ------------------------------------------------------------------
     // Connection check doc
     // ------------------------------------------------------------------
@@ -479,6 +490,17 @@ service cloud.firestore {
       allow update: if isValidId(settingId) && isSuperAdmin() && isValidSystemSettings(incoming())
         && incoming().id == existing().id && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'examYear', 'retentionDays', 'isPublic', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /question_bank_state/{stateId} {
+      allow get: if isValidId(stateId) && (existing().isPublic == true || isAdmin());
+      allow list: if resource.data.isPublic == true || isAdmin();
+      allow create: if isValidId(stateId) && isAdmin() && isValidQuestionBankState(incoming())
+        && incoming().id == stateId && incoming().updatedAt == request.time;
+      allow update: if isValidId(stateId) && isAdmin() && isValidQuestionBankState(incoming())
+        && incoming().id == existing().id && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['hideAllSeedQuestions', 'hiddenSeedIds', 'isPublic', 'updatedAt']);
       allow delete: if false;
     }
   }
