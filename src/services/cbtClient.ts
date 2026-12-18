@@ -61,6 +61,7 @@ import type {
   AttemptAnswerState,
   AuditLogEntry,
   CsvImportMode,
+  CsvStatusOverride,
   Department,
   DepartmentSubjectCombination,
   ExaminationConfig,
@@ -1740,6 +1741,7 @@ export async function adminImportCsvData(
   csvText: string,
   isDemo: boolean,
   importMode: CsvImportMode = 'upsert',
+  statusOverride: CsvStatusOverride = 'csv',
 ): Promise<{
   importedCount: number;
   insertedCount?: number;
@@ -1750,7 +1752,7 @@ export async function adminImportCsvData(
   if (await isBackendAvailable()) {
     const res = (await adminFetchServer(token, '/api/admin/questions/import-csv', {
       method: 'POST',
-      body: JSON.stringify({ csvText, isDemo, importMode }),
+      body: JSON.stringify({ csvText, isDemo, importMode, statusOverride }),
     })) as {
       importedCount: number;
       insertedCount?: number;
@@ -1797,7 +1799,7 @@ export async function adminImportCsvData(
     subjectCodeToId[s.code.toUpperCase()] = s.id;
   }
 
-  const parsed = parseQuestionImportCsv(csvText, subjectCodeToId);
+  const parsed = parseQuestionImportCsv(csvText, subjectCodeToId, statusOverride);
   if (parsed.validRows.length === 0) {
     throw new Error(parsed.errors[0]?.message || 'No valid question rows found in CSV.');
   }

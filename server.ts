@@ -883,6 +883,11 @@ async function startServer() {
     const rawMode = String(req.body?.importMode || 'upsert');
     const importMode: CsvImportMode =
       rawMode === 'replace_all' || rawMode === 'replace_subjects' ? rawMode : 'upsert';
+    const rawStatus = String(req.body?.statusOverride || 'csv');
+    const statusOverride =
+      rawStatus === 'draft' || rawStatus === 'approved' || rawStatus === 'published' || rawStatus === 'archived'
+        ? rawStatus
+        : 'csv';
 
     if (!csvText.trim()) {
       res.status(400).json({ error: 'CSV content is empty.' });
@@ -893,6 +898,7 @@ async function startServer() {
       csvText,
       isDemo: markAsDemo,
       importMode,
+      statusOverride,
       actorEmail: req.adminUser!.email,
       actorRole: req.adminUser!.role,
     });

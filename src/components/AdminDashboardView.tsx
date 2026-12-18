@@ -18,6 +18,7 @@ import {
 import { auth } from '../firebase.ts';
 import type {
   CsvImportMode,
+  CsvStatusOverride,
   Department,
   ExaminationResult,
   OptionLetter,
@@ -112,6 +113,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [csvImportText, setCsvImportText] = useState('');
   const [csvImportDemo, setCsvImportDemo] = useState(false);
   const [csvImportMode, setCsvImportMode] = useState<CsvImportMode>('upsert');
+  const [csvStatusOverride, setCsvStatusOverride] = useState<CsvStatusOverride>('csv');
   const [selectedQuestionIds, setSelectedQuestionIds] = useState<Set<string>>(new Set());
   const [confirmDeleteMode, setConfirmDeleteMode] = useState<'selected' | 'all' | null>(null);
   const [busyAction, setBusyAction] = useState(false);
@@ -438,7 +440,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     if (!idToken) return;
     setBusyAction(true);
     try {
-      const res = await adminImportCsvData(idToken, csvImportText, csvImportDemo, csvImportMode);
+      const res = await adminImportCsvData(
+        idToken,
+        csvImportText,
+        csvImportDemo,
+        csvImportMode,
+        csvStatusOverride,
+      );
       setCsvImportText('');
       const parts: string[] = [];
       if (typeof res.updatedCount === 'number' && res.updatedCount > 0) {
@@ -1252,20 +1260,39 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                   matching questions in place, or choose a replacement mode below.
                 </p>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Import Behaviour Mode
-                  </label>
-                  <select
-                    aria-label="CSV Import Mode"
-                    value={csvImportMode}
-                    onChange={(e) => setCsvImportMode(e.target.value as CsvImportMode)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium bg-white text-slate-800"
-                  >
-                    <option value="upsert">Update matching questions &amp; add new (Recommended)</option>
-                    <option value="replace_subjects">Replace existing questions in imported subjects</option>
-                    <option value="replace_all">Replace entire question bank with this CSV</option>
-                  </select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Import Behaviour Mode
+                    </label>
+                    <select
+                      aria-label="CSV Import Mode"
+                      value={csvImportMode}
+                      onChange={(e) => setCsvImportMode(e.target.value as CsvImportMode)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium bg-white text-slate-800"
+                    >
+                      <option value="upsert">Update matching questions &amp; add new (Recommended)</option>
+                      <option value="replace_subjects">Replace existing questions in imported subjects</option>
+                      <option value="replace_all">Replace entire question bank with this CSV</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Bulk Publication Status
+                    </label>
+                    <select
+                      aria-label="CSV Bulk Publication Status"
+                      value={csvStatusOverride}
+                      onChange={(e) => setCsvStatusOverride(e.target.value as CsvStatusOverride)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium bg-white text-slate-800"
+                    >
+                      <option value="csv">Use status column in CSV (default)</option>
+                      <option value="published">Published (Live in exams immediately)</option>
+                      <option value="approved">Approved (Ready to publish)</option>
+                      <option value="draft">Draft (Hidden from students)</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </div>
                 </div>
 
                 <input

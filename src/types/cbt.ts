@@ -6,6 +6,7 @@ export type AttemptStatus = 'in_progress' | 'submitted' | 'expired';
 export type SubmissionReason = 'manual' | 'time_expired';
 export type ReviewOutcome = 'correct' | 'incorrect' | 'unanswered';
 export type CsvImportMode = 'upsert' | 'replace_subjects' | 'replace_all';
+export type CsvStatusOverride = 'csv' | QuestionStatus;
 
 export interface AdminAttemptSummary {
   id: string;

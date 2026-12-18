@@ -1,4 +1,4 @@
-import type { OptionLetter, QuestionFull, QuestionStatus } from '../types/cbt.ts';
+import type { CsvStatusOverride, OptionLetter, QuestionFull, QuestionStatus } from '../types/cbt.ts';
 import { isValidEntityId, validateQuestionInput, sanitizeImageUrl } from './validation.ts';
 
 export const QUESTION_CSV_HEADERS = [
@@ -146,6 +146,7 @@ export interface CsvImportParseResult {
 export function parseQuestionImportCsv(
   csvText: string,
   subjectCodeToId: Record<string, string>,
+  statusOverride: CsvStatusOverride = 'csv',
 ): CsvImportParseResult {
   const rows = parseCsvRows(csvText);
   if (rows.length < 2) {
@@ -199,10 +200,12 @@ export function parseQuestionImportCsv(
     const explanation = getCol(row, 'explanation') || 'Reviewed by platform administrator.';
     const imageUrl = sanitizeImageUrl(getCol(row, 'image_url'));
     const statusRaw = (getCol(row, 'status') || 'draft').toLowerCase();
-    const status: QuestionStatus =
+    const rowStatus: QuestionStatus =
       statusRaw === 'published' || statusRaw === 'approved' || statusRaw === 'archived'
         ? statusRaw
         : 'draft';
+    const status: QuestionStatus =
+      statusOverride && statusOverride !== 'csv' ? statusOverride : rowStatus;
 
     const validation = validateQuestionInput({
       subjectId,

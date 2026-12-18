@@ -17,6 +17,7 @@ import type {
   AttemptStatus,
   AuditLogEntry,
   CsvImportMode,
+  CsvStatusOverride,
   Department,
   DepartmentSubjectCombination,
   ExamQuestionClient,
@@ -471,6 +472,7 @@ export function importQuestionsCsvToStore(params: {
   csvText: string;
   isDemo: boolean;
   importMode?: CsvImportMode;
+  statusOverride?: CsvStatusOverride;
   actorEmail: string;
   actorRole: AdminRole;
 }):
@@ -490,13 +492,20 @@ export function importQuestionsCsvToStore(params: {
     params.importMode === 'replace_all' || params.importMode === 'replace_subjects'
       ? params.importMode
       : 'upsert';
+  const statusOverride: CsvStatusOverride =
+    params.statusOverride === 'draft' ||
+    params.statusOverride === 'approved' ||
+    params.statusOverride === 'published' ||
+    params.statusOverride === 'archived'
+      ? params.statusOverride
+      : 'csv';
 
   const codeMap: Record<string, string> = {};
   for (const s of dbState.subjects) {
     codeMap[s.code.toUpperCase()] = s.id;
   }
 
-  const parsed = parseQuestionImportCsv(params.csvText, codeMap);
+  const parsed = parseQuestionImportCsv(params.csvText, codeMap, statusOverride);
   if (parsed.validRows.length === 0) {
     return {
       error: 'No valid question rows found in CSV.',
@@ -602,7 +611,7 @@ export function importQuestionsCsvToStore(params: {
     action: 'IMPORT_QUESTIONS_CSV',
     targetCollection: 'questions',
     targetId: imported[0]?.id ?? 'csv_batch',
-    summary: `CSV import (${mode}): ${insertedCount} added, ${updatedCount} updated, ${replacedCount} replaced (${parsed.errors.length} skipped)`,
+    summary: `CSV import (${mode}, status=${statusOverride}): ${insertedCount} added, ${updatedCount} updated, ${replacedCount} replaced (${parsed.errors.length} skipped)`,
   });
   persistState();
 

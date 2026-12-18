@@ -209,6 +209,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
       csvText: replaceAllCsv,
       isDemo: false,
       importMode: 'replace_all',
+      statusOverride: 'approved',
       actorEmail: 'tahirsanialhassan3@gmail.com',
       actorRole: 'super_admin',
     });
@@ -216,6 +217,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
     assert.equal(fullReplace.replacedCount, 1);
     assert.equal(state.questions.length, 1);
     assert.equal(state.questions[0].subjectId, 'phy');
+    assert.equal(state.questions[0].status, 'approved');
 
     // 7. Restore demo questions brings back bundled seeds without losing PHY question
     const restored = restoreDemoQuestionsInStore({
