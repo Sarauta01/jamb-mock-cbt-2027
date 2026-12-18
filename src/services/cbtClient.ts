@@ -147,6 +147,7 @@ export async function isBackendAvailable(): Promise<boolean> {
     if (
       host.endsWith('.github.io') ||
       host.endsWith('.pages.dev') ||
+      host.endsWith('.workers.dev') ||
       host.endsWith('.vercel.app') ||
       host.endsWith('.web.app') ||
       host.endsWith('.firebaseapp.com') ||
