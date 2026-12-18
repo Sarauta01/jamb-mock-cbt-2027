@@ -31,6 +31,7 @@ import {
   generateQuestionImportTemplateCsv,
   serializeCsv,
 } from '../utils/csv.ts';
+import { compressPassportImageFile } from '../utils/imageCompress.ts';
 import {
   adminAddSubjectData,
   adminBulkDeleteQuestionsData,
@@ -132,6 +133,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<'content_manager' | 'super_admin'>('content_manager');
+  const [platformNameSetting, setPlatformNameSetting] = useState('NaijaPrep UTME 2027 CBT');
+  const [examYearSetting, setExamYearSetting] = useState(2027);
+  const [ownerNameSetting, setOwnerNameSetting] = useState('NaijaPrep UTME Initiative');
+  const [ownerBioSetting, setOwnerBioSetting] = useState('');
+  const [contactInfoSetting, setContactInfoSetting] = useState('');
+  const [ownerPhotoUrlSetting, setOwnerPhotoUrlSetting] = useState('');
+  const [disclaimerTextSetting, setDisclaimerTextSetting] = useState('');
   const [retentionDays, setRetentionDays] = useState(90);
 
   useEffect(() => {
@@ -159,6 +167,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       setExamEngCount(overview.examination.englishQuestionCount);
       setExamOtherCount(overview.examination.otherSubjectQuestionCount);
       setExamPublished(overview.examination.isPublished);
+      setPlatformNameSetting(overview.systemSettings.platformName || 'NaijaPrep UTME 2027 CBT');
+      setExamYearSetting(overview.systemSettings.examYear || 2027);
+      setOwnerNameSetting(overview.systemSettings.ownerName ?? 'NaijaPrep UTME Initiative');
+      setOwnerBioSetting(overview.systemSettings.ownerBio ?? '');
+      setContactInfoSetting(overview.systemSettings.contactInfo ?? '');
+      setOwnerPhotoUrlSetting(overview.systemSettings.ownerPhotoUrl ?? '');
+      setDisclaimerTextSetting(overview.systemSettings.disclaimerText ?? '');
       setRetentionDays(overview.systemSettings.retentionDays);
       setReports(overview.recentResults);
       setLastRefreshedAt(new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
@@ -541,12 +556,34 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     }
   };
 
+  const handleOwnerPassportUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressPassportImageFile(file);
+      setOwnerPhotoUrlSetting(compressed);
+      showToast('ok', 'Passport photo ready. Click "Save Brand & Settings" below to publish it.');
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Unable to process image file.');
+    }
+  };
+
   const handleSaveSystemSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!idToken) return;
     try {
-      await adminSaveSettingsData(idToken, { retentionDays });
-      showToast('ok', 'Retention policy updated.');
+      await adminSaveSettingsData(idToken, {
+        platformName: platformNameSetting,
+        examYear: examYearSetting,
+        ownerName: ownerNameSetting,
+        ownerBio: ownerBioSetting,
+        contactInfo: contactInfoSetting,
+        ownerPhotoUrl: ownerPhotoUrlSetting,
+        disclaimerText: disclaimerTextSetting,
+        retentionDays,
+      });
+      showToast('ok', 'Platform branding, owner passport, disclaimer, and retention updated.');
       await loadAdminOverview(idToken);
       onCatalogUpdated();
     } catch (err) {
@@ -1820,25 +1857,183 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                   onSubmit={handleSaveSystemSettings}
                   className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
                 >
-                  <h2 className="text-base font-bold text-slate-900">Data Retention Policy</h2>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Platform Brand, Owner Info &amp; Retention
+                  </h2>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Guest Practice Retention (Days)
+                    <label
+                      htmlFor="setting-platform-name"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Platform / Brand Name
                     </label>
                     <input
-                      type="number"
-                      min={1}
-                      max={365}
-                      value={retentionDays}
-                      onChange={(e) => setRetentionDays(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
+                      id="setting-platform-name"
+                      type="text"
+                      required
+                      minLength={3}
+                      maxLength={120}
+                      value={platformNameSetting}
+                      onChange={(e) => setPlatformNameSetting(e.target.value)}
+                      placeholder="e.g., Isyaku UTME Mock CBT"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="setting-owner-name"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Owner / Organization Name
+                    </label>
+                    <input
+                      id="setting-owner-name"
+                      type="text"
+                      maxLength={120}
+                      value={ownerNameSetting}
+                      onChange={(e) => setOwnerNameSetting(e.target.value)}
+                      placeholder="e.g., Isyaku Academic Portal"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="setting-owner-bio"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Owner / About Description (shown on Home page)
+                    </label>
+                    <textarea
+                      id="setting-owner-bio"
+                      rows={2}
+                      maxLength={400}
+                      value={ownerBioSetting}
+                      onChange={(e) => setOwnerBioSetting(e.target.value)}
+                      placeholder="Describe who operates this portal and its purpose..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="setting-contact-info"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Public Contact Info (optional)
+                    </label>
+                    <input
+                      id="setting-contact-info"
+                      type="text"
+                      maxLength={160}
+                      value={contactInfoSetting}
+                      onChange={(e) => setContactInfoSetting(e.target.value)}
+                      placeholder="e.g., support@yourdomain.com or WhatsApp"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="space-y-2 pt-1">
+                    <label
+                      htmlFor="setting-owner-photo-upload"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Owner Passport Photograph (shown on Home page)
+                    </label>
+                    <div className="flex items-center gap-3">
+                      {ownerPhotoUrlSetting ? (
+                        <img
+                          src={ownerPhotoUrlSetting}
+                          alt="Owner passport preview"
+                          referrerPolicy="no-referrer"
+                          className="w-14 h-16 rounded-lg object-cover object-top border border-slate-200 shrink-0 bg-slate-100"
+                        />
+                      ) : (
+                        <div className="w-14 h-16 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-[10px] text-slate-400 text-center px-1 shrink-0">
+                          No Photo
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label
+                          htmlFor="setting-owner-photo-upload"
+                          className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Upload Passport Photo
+                        </label>
+                        <input
+                          id="setting-owner-photo-upload"
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/*"
+                          onChange={handleOwnerPassportUpload}
+                          className="sr-only"
+                        />
+                        {ownerPhotoUrlSetting && (
+                          <button
+                            type="button"
+                            onClick={() => setOwnerPhotoUrlSetting('')}
+                            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                          >
+                            Remove Photo
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="setting-disclaimer-text"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Disclaimer Note (shown on Home page)
+                    </label>
+                    <textarea
+                      id="setting-disclaimer-text"
+                      rows={3}
+                      maxLength={600}
+                      value={disclaimerTextSetting}
+                      onChange={(e) => setDisclaimerTextSetting(e.target.value)}
+                      placeholder="Non-affiliation and practice-only disclaimer text..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="setting-exam-year"
+                        className="block text-xs font-semibold text-slate-700 mb-1"
+                      >
+                        Exam Year
+                      </label>
+                      <input
+                        id="setting-exam-year"
+                        type="number"
+                        min={2024}
+                        max={2035}
+                        value={examYearSetting}
+                        onChange={(e) => setExamYearSetting(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="setting-retention-days"
+                        className="block text-xs font-semibold text-slate-700 mb-1"
+                      >
+                        Retention (Days)
+                      </label>
+                      <input
+                        id="setting-retention-days"
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={retentionDays}
+                        onChange={(e) => setRetentionDays(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
+                      />
+                    </div>
                   </div>
                   <button
                     type="submit"
-                    className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                    className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
                   >
-                    Update Retention
+                    Save Brand &amp; Settings
                   </button>
                 </form>
               </>

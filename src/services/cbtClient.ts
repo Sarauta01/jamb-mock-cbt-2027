@@ -30,6 +30,7 @@ import {
 } from '../utils/examLogic.ts';
 import {
   normalizeRecoveryCode,
+  normalizeSystemSettingsUpdate,
   RECOVERY_CODE_PATTERN,
   sanitizeImageUrl,
   sanitizeSlugId,
@@ -453,6 +454,26 @@ async function loadStaticCatalogFromFirestoreAndSeed(): Promise<{
         examYear: Number(d.examYear || DEFAULT_SYSTEM_SETTINGS.examYear),
         retentionDays: Number(d.retentionDays || DEFAULT_SYSTEM_SETTINGS.retentionDays),
         isPublic: Boolean(d.isPublic),
+        ownerName:
+          typeof d.ownerName === 'string'
+            ? d.ownerName
+            : DEFAULT_SYSTEM_SETTINGS.ownerName,
+        ownerBio:
+          typeof d.ownerBio === 'string'
+            ? d.ownerBio
+            : DEFAULT_SYSTEM_SETTINGS.ownerBio,
+        contactInfo:
+          typeof d.contactInfo === 'string'
+            ? d.contactInfo
+            : DEFAULT_SYSTEM_SETTINGS.contactInfo,
+        ownerPhotoUrl:
+          typeof d.ownerPhotoUrl === 'string'
+            ? d.ownerPhotoUrl
+            : DEFAULT_SYSTEM_SETTINGS.ownerPhotoUrl,
+        disclaimerText:
+          typeof d.disclaimerText === 'string'
+            ? d.disclaimerText
+            : DEFAULT_SYSTEM_SETTINGS.disclaimerText,
         updatedAt: toIsoString(d.updatedAt),
       };
     }
@@ -497,7 +518,47 @@ export async function fetchCatalogData(): Promise<CatalogResponse> {
   if (await isBackendAvailable()) {
     const res = await fetch('/api/catalog');
     if (!res.ok) throw new Error('Failed to load examination catalog.');
-    return (await res.json()) as CatalogResponse;
+    const serverCatalog = (await res.json()) as CatalogResponse;
+    try {
+      const fsSetSnap = await getDoc(doc(db, 'system_settings', 'global'));
+      if (fsSetSnap.exists()) {
+        const d = fsSetSnap.data();
+        const fsUpdatedAt = toIsoString(d.updatedAt);
+        if (!serverCatalog.systemSettings.updatedAt || fsUpdatedAt >= serverCatalog.systemSettings.updatedAt) {
+          serverCatalog.systemSettings = {
+            id: String(d.id || 'global'),
+            platformName: String(d.platformName || serverCatalog.systemSettings.platformName),
+            examYear: Number(d.examYear || serverCatalog.systemSettings.examYear),
+            retentionDays: Number(d.retentionDays || serverCatalog.systemSettings.retentionDays),
+            isPublic: Boolean(d.isPublic),
+            ownerName:
+              typeof d.ownerName === 'string'
+                ? d.ownerName
+                : (serverCatalog.systemSettings.ownerName ?? DEFAULT_SYSTEM_SETTINGS.ownerName),
+            ownerBio:
+              typeof d.ownerBio === 'string'
+                ? d.ownerBio
+                : (serverCatalog.systemSettings.ownerBio ?? DEFAULT_SYSTEM_SETTINGS.ownerBio),
+            contactInfo:
+              typeof d.contactInfo === 'string'
+                ? d.contactInfo
+                : (serverCatalog.systemSettings.contactInfo ?? DEFAULT_SYSTEM_SETTINGS.contactInfo),
+            ownerPhotoUrl:
+              typeof d.ownerPhotoUrl === 'string'
+                ? d.ownerPhotoUrl
+                : (serverCatalog.systemSettings.ownerPhotoUrl ?? DEFAULT_SYSTEM_SETTINGS.ownerPhotoUrl),
+            disclaimerText:
+              typeof d.disclaimerText === 'string'
+                ? d.disclaimerText
+                : (serverCatalog.systemSettings.disclaimerText ?? DEFAULT_SYSTEM_SETTINGS.disclaimerText),
+            updatedAt: fsUpdatedAt,
+          };
+        }
+      }
+    } catch {
+      // Ignore if Firestore is offline in local preview
+    }
+    return serverCatalog;
   }
 
   const loaded = await loadStaticCatalogFromFirestoreAndSeed();
@@ -1036,9 +1097,36 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
       ? { ...(examSnap.docs[0].data() as ExaminationConfig), id: String(examSnap.docs[0].data().id || examSnap.docs[0].id) }
       : DEFAULT_EXAM_CONFIG;
 
-  const systemSettings =
+  const systemSettings: SystemSettings =
     setSnap && setSnap.exists()
-      ? { ...(setSnap.data() as SystemSettings), id: 'global' }
+      ? {
+          id: 'global',
+          platformName: String(setSnap.data().platformName || DEFAULT_SYSTEM_SETTINGS.platformName),
+          examYear: Number(setSnap.data().examYear || DEFAULT_SYSTEM_SETTINGS.examYear),
+          retentionDays: Number(setSnap.data().retentionDays || DEFAULT_SYSTEM_SETTINGS.retentionDays),
+          isPublic: Boolean(setSnap.data().isPublic ?? true),
+          ownerName:
+            typeof setSnap.data().ownerName === 'string'
+              ? setSnap.data().ownerName
+              : DEFAULT_SYSTEM_SETTINGS.ownerName,
+          ownerBio:
+            typeof setSnap.data().ownerBio === 'string'
+              ? setSnap.data().ownerBio
+              : DEFAULT_SYSTEM_SETTINGS.ownerBio,
+          contactInfo:
+            typeof setSnap.data().contactInfo === 'string'
+              ? setSnap.data().contactInfo
+              : DEFAULT_SYSTEM_SETTINGS.contactInfo,
+          ownerPhotoUrl:
+            typeof setSnap.data().ownerPhotoUrl === 'string'
+              ? setSnap.data().ownerPhotoUrl
+              : DEFAULT_SYSTEM_SETTINGS.ownerPhotoUrl,
+          disclaimerText:
+            typeof setSnap.data().disclaimerText === 'string'
+              ? setSnap.data().disclaimerText
+              : DEFAULT_SYSTEM_SETTINGS.disclaimerText,
+          updatedAt: toIsoString(setSnap.data().updatedAt),
+        }
       : DEFAULT_SYSTEM_SETTINGS;
 
   const recentResults: ExaminationResult[] = resSnap
@@ -1173,8 +1261,16 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
       if (a.guestId) uniqueGuests.add(a.guestId);
     }
 
+    const mergedSettings =
+      fsOverview.systemSettings.updatedAt &&
+      (!serverOverview.systemSettings.updatedAt ||
+        fsOverview.systemSettings.updatedAt >= serverOverview.systemSettings.updatedAt)
+        ? fsOverview.systemSettings
+        : serverOverview.systemSettings;
+
     return {
       ...serverOverview,
+      systemSettings: mergedSettings,
       stats: {
         ...serverOverview.stats,
         totalAttempts: Math.max(
@@ -2118,7 +2214,19 @@ export async function adminSaveAdministratorData(
 
 export async function adminSaveSettingsData(
   token: string,
-  payload: { retentionDays: number },
+  payload: Partial<
+    Pick<
+      SystemSettings,
+      | 'platformName'
+      | 'examYear'
+      | 'retentionDays'
+      | 'ownerName'
+      | 'ownerBio'
+      | 'contactInfo'
+      | 'ownerPhotoUrl'
+      | 'disclaimerText'
+    >
+  >,
 ): Promise<void> {
   if (await isBackendAvailable()) {
     const res = await adminFetchServer(token, '/api/admin/settings', {
@@ -2133,18 +2241,48 @@ export async function adminSaveSettingsData(
 
   const admin = await verifyStaticAdmin();
   if (admin.role !== 'super_admin') {
-    throw new Error('Only a Super Administrator can update system retention settings.');
+    throw new Error('Only a Super Administrator can update platform settings.');
   }
-  const days = Math.max(1, Math.min(365, Number(payload.retentionDays)));
-  await syncSystemSettingsToFirestore({
-    ...DEFAULT_SYSTEM_SETTINGS,
-    retentionDays: days,
-  });
+
+  let baseSettings: SystemSettings = DEFAULT_SYSTEM_SETTINGS;
+  try {
+    const existingSnap = await getDoc(doc(db, 'system_settings', 'global'));
+    if (existingSnap.exists()) {
+      const d = existingSnap.data();
+      baseSettings = {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        platformName: String(d.platformName || DEFAULT_SYSTEM_SETTINGS.platformName),
+        examYear: Number(d.examYear || DEFAULT_SYSTEM_SETTINGS.examYear),
+        retentionDays: Number(d.retentionDays || DEFAULT_SYSTEM_SETTINGS.retentionDays),
+        ownerName: typeof d.ownerName === 'string' ? d.ownerName : DEFAULT_SYSTEM_SETTINGS.ownerName,
+        ownerBio: typeof d.ownerBio === 'string' ? d.ownerBio : DEFAULT_SYSTEM_SETTINGS.ownerBio,
+        contactInfo:
+          typeof d.contactInfo === 'string' ? d.contactInfo : DEFAULT_SYSTEM_SETTINGS.contactInfo,
+        ownerPhotoUrl:
+          typeof d.ownerPhotoUrl === 'string'
+            ? d.ownerPhotoUrl
+            : DEFAULT_SYSTEM_SETTINGS.ownerPhotoUrl,
+        disclaimerText:
+          typeof d.disclaimerText === 'string'
+            ? d.disclaimerText
+            : DEFAULT_SYSTEM_SETTINGS.disclaimerText,
+      };
+    }
+  } catch {
+    // Use defaults if unreadable
+  }
+
+  const { settings: nextSettings, error } = normalizeSystemSettingsUpdate(baseSettings, payload);
+  if (error) {
+    throw new Error(error);
+  }
+
+  await syncSystemSettingsToFirestore(nextSettings);
   await logStaticAdminAudit(
     admin,
     'UPDATE_SYSTEM_SETTINGS',
     'system_settings',
     'global',
-    `Updated platform retention policy to ${days} days`,
+    `Updated platform brand (${nextSettings.platformName}), owner (${nextSettings.ownerName || 'none'}), retention=${nextSettings.retentionDays}d`,
   );
 }

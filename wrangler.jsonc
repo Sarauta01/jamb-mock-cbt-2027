@@ -1,5 +1,5 @@
 {
-  "name": "jamb-mock-cbt-2027",
+  "name": "jamb-mock-cbt",
   "compatibility_date": "2026-01-01",
   "assets": {
     "directory": "./dist",

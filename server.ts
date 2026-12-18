@@ -40,6 +40,7 @@ import { validateDepartmentCombination } from './src/utils/examLogic.ts';
 import {
   isValidEntityId,
   normalizeRecoveryCode,
+  normalizeSystemSettingsUpdate,
   RECOVERY_CODE_PATTERN,
   sanitizeImageUrl,
   sanitizeSlugId,
@@ -1022,27 +1023,19 @@ async function startServer() {
 
   // System Settings (Super Admin)
   app.put('/api/admin/settings', requireAdmin, requireSuperAdmin, (req, res) => {
-    const { platformName, examYear, retentionDays } = req.body ?? {};
     const state = getDbState();
-    if (typeof platformName === 'string' && platformName.trim().length >= 3) {
-      state.systemSettings.platformName = platformName.trim().slice(0, 120);
+    const { settings, error } = normalizeSystemSettingsUpdate(state.systemSettings, req.body ?? {});
+    if (error) {
+      return res.status(400).json({ error });
     }
-    if (Number.isFinite(Number(examYear))) {
-      const y = Number(examYear);
-      if (y >= 2024 && y <= 2035) state.systemSettings.examYear = y;
-    }
-    if (Number.isFinite(Number(retentionDays))) {
-      const d = Number(retentionDays);
-      if (d >= 1 && d <= 365) state.systemSettings.retentionDays = d;
-    }
-    state.systemSettings.updatedAt = new Date().toISOString();
+    state.systemSettings = settings;
     recordAuditLog({
       actorEmail: req.adminUser!.email,
       actorRole: req.adminUser!.role,
       action: 'UPDATE_SYSTEM_SETTINGS',
       targetCollection: 'system_settings',
       targetId: 'global',
-      summary: `Updated platform settings (year=${state.systemSettings.examYear}, retention=${state.systemSettings.retentionDays}d)`,
+      summary: `Updated platform brand (${settings.platformName}), owner (${settings.ownerName || 'none'}), year=${settings.examYear}, retention=${settings.retentionDays}d`,
     });
     persistState();
     res.json({ systemSettings: state.systemSettings });

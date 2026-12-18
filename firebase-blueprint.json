@@ -238,7 +238,7 @@
     },
     "SystemSettings": {
       "title": "SystemSettings",
-      "description": "Global platform configuration and privacy/retention settings.",
+      "description": "Global platform configuration, brand ownership details, and privacy/retention settings.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -246,6 +246,11 @@
         "examYear": { "type": "number" },
         "retentionDays": { "type": "number" },
         "isPublic": { "type": "boolean" },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "ownerBio": { "type": "string", "maxLength": 400 },
+        "contactInfo": { "type": "string", "maxLength": 160 },
+        "ownerPhotoUrl": { "type": "string", "maxLength": 80000 },
+        "disclaimerText": { "type": "string", "maxLength": 600 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "platformName", "examYear", "retentionDays", "isPublic", "updatedAt"]

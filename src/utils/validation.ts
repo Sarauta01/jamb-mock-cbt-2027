@@ -1,4 +1,4 @@
-import type { OptionLetter, QuestionStatus } from '../types/cbt.ts';
+import type { OptionLetter, QuestionStatus, SystemSettings } from '../types/cbt.ts';
 
 // Synchronized verbatim with firebase-blueprint.json & firestore.rules
 export const MAX_LENGTHS = {
@@ -17,6 +17,12 @@ export const MAX_LENGTHS = {
   notes: 400,
   email: 254,
   displayName: 120,
+  platformName: 120,
+  ownerName: 120,
+  ownerBio: 400,
+  contactInfo: 160,
+  ownerPhotoUrl: 80000,
+  disclaimerText: 600,
 } as const;
 
 export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -132,3 +138,164 @@ export function validateQuestionInput(input: Partial<QuestionValidationInput>): 
 
   return { valid: errors.length === 0, errors };
 }
+
+export function sanitizeOwnerPhotoUrl(url: unknown): string {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > MAX_LENGTHS.ownerPhotoUrl) return '';
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return sanitizeImageUrl(trimmed);
+}
+
+export function buildContactHref(
+  contactInfo: string | undefined,
+): { href: string; isWhatsApp: boolean } | null {
+  if (typeof contactInfo !== 'string') return null;
+  const trimmed = contactInfo.trim();
+  if (!trimmed) return null;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    const safe = sanitizeImageUrl(trimmed);
+    if (!safe) return null;
+    try {
+      const parsed = new URL(safe);
+      const host = parsed.hostname.toLowerCase();
+      return {
+        href: safe,
+        isWhatsApp: host === 'wa.me' || host.endsWith('whatsapp.com'),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return { href: `mailto:${trimmed}`, isWhatsApp: false };
+  }
+
+  // Only treat as a WhatsApp phone number if it contains phone-style characters
+  if (/^[+\d\s().-]+$/.test(trimmed)) {
+    const digits = trimmed.replace(/\D/g, '');
+    if (digits.length === 11 && digits.startsWith('0')) {
+      return { href: `https://wa.me/234${digits.slice(1)}`, isWhatsApp: true };
+    }
+    if (digits.length >= 10 && digits.length <= 15) {
+      return { href: `https://wa.me/${digits}`, isWhatsApp: true };
+    }
+  }
+
+  return null;
+}
+
+export interface SystemSettingsPatch {
+  platformName?: unknown;
+  examYear?: unknown;
+  retentionDays?: unknown;
+  ownerName?: unknown;
+  ownerBio?: unknown;
+  contactInfo?: unknown;
+  ownerPhotoUrl?: unknown;
+  disclaimerText?: unknown;
+}
+
+export function normalizeSystemSettingsUpdate(
+  current: SystemSettings,
+  patch: SystemSettingsPatch,
+  nowIso: string = new Date().toISOString(),
+): { settings: SystemSettings; error?: string } {
+  let nextPlatformName = current.platformName;
+  if (patch.platformName !== undefined) {
+    if (typeof patch.platformName !== 'string' || patch.platformName.trim().length < 3) {
+      return {
+        settings: current,
+        error: 'Platform / Brand Name must be at least 3 characters.',
+      };
+    }
+    nextPlatformName = patch.platformName.trim().slice(0, MAX_LENGTHS.platformName);
+  }
+
+  let nextExamYear = current.examYear;
+  if (patch.examYear !== undefined) {
+    const parsedYear = Number(patch.examYear);
+    if (!Number.isFinite(parsedYear) || parsedYear < 2024 || parsedYear > 2035) {
+      return {
+        settings: current,
+        error: 'Examination year must be between 2024 and 2035.',
+      };
+    }
+    nextExamYear = Math.round(parsedYear);
+  }
+
+  let nextRetentionDays = current.retentionDays;
+  if (patch.retentionDays !== undefined) {
+    const parsedDays = Number(patch.retentionDays);
+    if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+      return {
+        settings: current,
+        error: 'Retention period must be between 1 and 365 days.',
+      };
+    }
+    nextRetentionDays = Math.round(parsedDays);
+  }
+
+  const nextOwnerName =
+    typeof patch.ownerName === 'string'
+      ? patch.ownerName.trim().slice(0, MAX_LENGTHS.ownerName)
+      : (current.ownerName ?? '');
+
+  const nextOwnerBio =
+    typeof patch.ownerBio === 'string'
+      ? patch.ownerBio.trim().slice(0, MAX_LENGTHS.ownerBio)
+      : (current.ownerBio ?? '');
+
+  const nextContactInfo =
+    typeof patch.contactInfo === 'string'
+      ? patch.contactInfo.trim().slice(0, MAX_LENGTHS.contactInfo)
+      : (current.contactInfo ?? '');
+
+  let nextOwnerPhotoUrl = current.ownerPhotoUrl ?? '';
+  if (patch.ownerPhotoUrl !== undefined) {
+    if (typeof patch.ownerPhotoUrl !== 'string') {
+      return { settings: current, error: 'Invalid owner passport photo format.' };
+    }
+    const rawPhoto = patch.ownerPhotoUrl.trim();
+    if (!rawPhoto) {
+      nextOwnerPhotoUrl = '';
+    } else {
+      const safePhoto = sanitizeOwnerPhotoUrl(rawPhoto);
+      if (!safePhoto) {
+        return {
+          settings: current,
+          error:
+            'Owner passport photo must be a compressed JPEG/PNG/WebP upload or valid https:// image URL.',
+        };
+      }
+      nextOwnerPhotoUrl = safePhoto;
+    }
+  }
+
+  const nextDisclaimerText =
+    typeof patch.disclaimerText === 'string'
+      ? patch.disclaimerText.trim().slice(0, MAX_LENGTHS.disclaimerText)
+      : (current.disclaimerText ?? '');
+
+  return {
+    settings: {
+      ...current,
+      id: 'global',
+      platformName: nextPlatformName,
+      examYear: nextExamYear,
+      retentionDays: nextRetentionDays,
+      isPublic: true,
+      ownerName: nextOwnerName,
+      ownerBio: nextOwnerBio,
+      contactInfo: nextContactInfo,
+      ownerPhotoUrl: nextOwnerPhotoUrl,
+      disclaimerText: nextDisclaimerText,
+      updatedAt: nowIso,
+    },
+  };
+}
+

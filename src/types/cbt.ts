@@ -104,6 +104,11 @@ export interface SystemSettings {
   examYear: number;
   retentionDays: number;
   isPublic: boolean;
+  ownerName?: string;
+  ownerBio?: string;
+  contactInfo?: string;
+  ownerPhotoUrl?: string;
+  disclaimerText?: string;
   updatedAt?: string;
 }
 

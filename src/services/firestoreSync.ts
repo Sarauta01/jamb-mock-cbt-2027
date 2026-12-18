@@ -396,10 +396,15 @@ export async function syncSystemSettingsToFirestore(settings: SystemSettings): P
   try {
     await setDoc(doc(db, 'system_settings', settings.id), {
       id: settings.id,
-      platformName: settings.platformName,
+      platformName: settings.platformName.trim().slice(0, 120),
       examYear: settings.examYear,
       retentionDays: settings.retentionDays,
       isPublic: settings.isPublic,
+      ownerName: (settings.ownerName ?? '').trim().slice(0, 120),
+      ownerBio: (settings.ownerBio ?? '').trim().slice(0, 400),
+      contactInfo: (settings.contactInfo ?? '').trim().slice(0, 160),
+      ownerPhotoUrl: (settings.ownerPhotoUrl ?? '').trim().slice(0, 80000),
+      disclaimerText: (settings.disclaimerText ?? '').trim().slice(0, 600),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

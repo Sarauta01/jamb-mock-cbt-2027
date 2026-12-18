@@ -1,5 +1,15 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowRight, BookOpen, CheckCircle2, Clock, KeyRound, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  KeyRound,
+  MessageCircle,
+  ShieldCheck,
+  User,
+} from 'lucide-react';
 import type {
   Department,
   DepartmentSubjectCombination,
@@ -8,6 +18,7 @@ import type {
   SystemSettings,
 } from '../types/cbt.ts';
 import { resolveCombinationSubjects } from '../utils/examLogic.ts';
+import { buildContactHref, sanitizeOwnerPhotoUrl } from '../utils/validation.ts';
 import heroCbtImg from '../assets/images/hero_cbt_study_1797534310203.jpg';
 
 interface GuestEntryViewProps {
@@ -39,6 +50,11 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [ownerPhotoFailed, setOwnerPhotoFailed] = useState(false);
+
+  useEffect(() => {
+    setOwnerPhotoFailed(false);
+  }, [systemSettings.ownerPhotoUrl]);
 
   const filteredDepartments = useMemo(() => {
     const q = deptSearch.trim().toLowerCase();
@@ -94,23 +110,96 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
     }
   };
 
+  const ownerName = systemSettings.ownerName?.trim() || 'NaijaPrep UTME Initiative';
+  const ownerBio =
+    systemSettings.ownerBio?.trim() ||
+    'Independent free UTME Computer-Based Practice & IBASS subject readiness portal built for Nigerian prospective university candidates.';
+  const contactInfo = systemSettings.contactInfo?.trim() || '';
+  const contactLink = buildContactHref(contactInfo);
+  const safeOwnerPhoto = sanitizeOwnerPhotoUrl(systemSettings.ownerPhotoUrl);
+  const disclaimerText =
+    systemSettings.disclaimerText?.trim() ||
+    'This platform is an independent, 100% free educational practice portal created to help candidates prepare for the UTME. It is not affiliated with, endorsed by, or connected to the Joint Admissions and Matriculation Board (JAMB). All scores, mock questions, and subject combinations shown here are for practice purposes only and do not replace official JAMB UTME results, official IBASS verification, or JAMB portal registration.';
+
   return (
     <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-10">
       {/* Hero & Guest Entry Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
         {/* Left Column: Guest Entry Form */}
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 sm:p-8 flex flex-col justify-between space-y-6">
-          <div className="space-y-3">
-            <p className="text-xs font-semibold text-emerald-800 tracking-wide">
-              FREE PUBLIC UTME {systemSettings.examYear} PRACTICE · NO SIGN-UP REQUIRED
-            </p>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 leading-tight">
-              Full UTME Mock Examination Portal
-            </h1>
-            <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-              Enter your name and intended university programme. Your verified four-subject UTME
-              combination loads automatically with Use of English compulsory.
-            </p>
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
+              {safeOwnerPhoto && !ownerPhotoFailed ? (
+                <img
+                  src={safeOwnerPhoto}
+                  alt={`${ownerName} passport portrait`}
+                  referrerPolicy="no-referrer"
+                  onError={() => setOwnerPhotoFailed(true)}
+                  className="w-11 h-11 rounded-lg object-cover object-top border border-slate-200 shrink-0"
+                />
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="w-11 h-11 rounded-lg bg-emerald-900 text-white flex items-center justify-center shrink-0"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="w-5 h-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+                    <path d="m9 10 2 2 4-4" />
+                  </svg>
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900 truncate">
+                  {systemSettings.platformName}
+                </p>
+                <p className="text-xs text-slate-500 truncate">
+                  Operated by {ownerName}
+                  {contactInfo && (
+                    <>
+                      {' · '}
+                      {contactLink ? (
+                        <a
+                          href={contactLink.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={
+                            contactLink.isWhatsApp
+                              ? `Chat on WhatsApp (${contactInfo})`
+                              : `Contact (${contactInfo})`
+                          }
+                          className="text-emerald-800 hover:text-emerald-950 font-medium underline decoration-emerald-700/40 underline-offset-2"
+                        >
+                          {contactLink.isWhatsApp ? `WhatsApp: ${contactInfo}` : contactInfo}
+                        </a>
+                      ) : (
+                        contactInfo
+                      )}
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold text-emerald-800 tracking-wide">
+                Free Public UTME {systemSettings.examYear} Practice · No Sign-Up Required
+              </p>
+              <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 leading-tight text-balance">
+                Full UTME Mock Examination Portal
+              </h1>
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                Enter your name and intended university programme. Your verified four-subject UTME
+                combination loads automatically with Use of English compulsory.
+              </p>
+            </div>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-5" noValidate>
@@ -285,21 +374,114 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
         </div>
       </section>
 
-      {/* Privacy Notice & Nigerian Educational Data Retention Policy */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
-        <h2 className="text-base font-bold text-slate-900">
-          Privacy Notice, Practice Disclaimer & Data Retention Policy
-        </h2>
-        <p className="text-sm text-slate-600 leading-relaxed">
-          This platform is a <strong>100% free public JAMB UTME practice simulation</strong>. We do not
-          collect email addresses, phone numbers, National Identification Numbers (NIN), school names,
-          or passwords from students. Only your chosen display name/nickname, selected department,
-          practice answers, and hashed recovery code are stored so you can review your own practice
-          history for up to <strong>{systemSettings.retentionDays} days</strong> in line with Nigeria Data
-          Protection principles. All results are clearly labeled as <strong>PRACTICE RESULTS</strong> and
-          are not official JAMB scores. Bundled sample questions are clearly marked as demonstration
-          content.
-        </p>
+      {/* Platform Brand, Owner Passport & Disclaimer */}
+      <section className="space-y-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4">
+            <div className="flex items-start gap-4">
+              {safeOwnerPhoto && !ownerPhotoFailed ? (
+                <img
+                  src={safeOwnerPhoto}
+                  alt={`${ownerName} passport photograph`}
+                  referrerPolicy="no-referrer"
+                  onError={() => setOwnerPhotoFailed(true)}
+                  className="w-20 h-24 rounded-lg object-cover object-top border border-slate-200 shrink-0 bg-slate-100"
+                />
+              ) : (
+                <div
+                  aria-label="Owner passport photo slot"
+                  className="w-20 h-24 rounded-lg border border-slate-200 bg-slate-100 text-slate-400 flex flex-col items-center justify-center shrink-0 text-center px-1"
+                >
+                  <User className="w-7 h-7 mb-1" aria-hidden="true" />
+                  <span className="text-[10px] font-medium leading-tight text-slate-500">
+                    Owner Portrait
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-1.5 min-w-0">
+                <h2 className="text-base font-bold text-slate-900">
+                  Platform Brand &amp; Ownership
+                </h2>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  {ownerBio}
+                </p>
+              </div>
+            </div>
+
+            <dl className="divide-y divide-slate-100 border-t border-slate-100 text-xs">
+              <div className="py-2 flex items-center justify-between gap-4">
+                <dt className="text-slate-500 font-medium">Brand Name</dt>
+                <dd className="text-slate-900 font-semibold text-right">{systemSettings.platformName}</dd>
+              </div>
+              <div className="py-2 flex items-center justify-between gap-4">
+                <dt className="text-slate-500 font-medium">Owned &amp; Operated By</dt>
+                <dd className="text-slate-900 font-semibold text-right">{ownerName}</dd>
+              </div>
+              {contactInfo && (
+                <div className="py-2 flex items-center justify-between gap-4">
+                  <dt className="text-slate-500 font-medium">
+                    {contactLink?.isWhatsApp ? 'WhatsApp' : 'Contact'}
+                  </dt>
+                  <dd className="text-slate-900 font-medium text-right break-all">
+                    {contactLink ? (
+                      <a
+                        href={contactLink.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={
+                          contactLink.isWhatsApp
+                            ? `Chat on WhatsApp (${contactInfo})`
+                            : `Contact (${contactInfo})`
+                        }
+                        className="inline-flex items-center justify-end gap-1.5 text-emerald-800 hover:text-emerald-950 font-semibold underline decoration-emerald-700/40 underline-offset-2"
+                      >
+                        {contactLink.isWhatsApp && (
+                          <MessageCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{contactInfo}</span>
+                      </a>
+                    ) : (
+                      contactInfo
+                    )}
+                  </dd>
+                </div>
+              )}
+              <div className="pt-2 flex items-center justify-between gap-4">
+                <dt className="text-slate-500 font-medium">Edition</dt>
+                <dd className="text-slate-900 font-mono-tabular text-right">
+                  UTME {systemSettings.examYear} · Free Public Access
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="lg:col-span-7 flex flex-col gap-6 justify-between">
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-6 space-y-2">
+              <div className="flex items-center gap-2 text-amber-950">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+                <h2 className="text-base font-bold">Disclaimer Note</h2>
+              </div>
+              <p className="text-sm text-amber-950/90 leading-relaxed">
+                {disclaimerText}
+              </p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
+              <h2 className="text-base font-bold text-slate-900">
+                Privacy Notice &amp; Data Retention Policy
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                We do not collect email addresses, phone numbers, National Identification Numbers (NIN),
+                school names, or passwords from students. Only your chosen display name/nickname,
+                selected department, practice answers, and hashed recovery code are stored so you can
+                review your own practice history for up to <strong>{systemSettings.retentionDays} days</strong>{' '}
+                in line with Nigeria Data Protection principles. Bundled sample questions are clearly
+                marked as demonstration content.
+              </p>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
   );

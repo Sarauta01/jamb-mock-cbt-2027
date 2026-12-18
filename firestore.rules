@@ -266,12 +266,17 @@ service cloud.firestore {
 
     function isValidSystemSettings(data) {
       return data.keys().hasAll(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'disclaimerText', 'updatedAt'])
         && isValidId(data.id)
         && data.platformName is string && data.platformName.size() >= 3 && data.platformName.size() <= 120
         && data.examYear is number && data.examYear >= 2024 && data.examYear <= 2035
         && data.retentionDays is number && data.retentionDays >= 1 && data.retentionDays <= 365
         && data.isPublic is bool
+        && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120))
+        && (!('ownerBio' in data) || (data.ownerBio is string && data.ownerBio.size() <= 400))
+        && (!('contactInfo' in data) || (data.contactInfo is string && data.contactInfo.size() <= 160))
+        && (!('ownerPhotoUrl' in data) || (data.ownerPhotoUrl is string && data.ownerPhotoUrl.size() <= 80000))
+        && (!('disclaimerText' in data) || (data.disclaimerText is string && data.disclaimerText.size() <= 600))
         && data.updatedAt is timestamp;
     }
 
@@ -489,7 +494,7 @@ service cloud.firestore {
         && incoming().id == settingId && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId) && isSuperAdmin() && isValidSystemSettings(incoming())
         && incoming().id == existing().id && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'examYear', 'retentionDays', 'isPublic', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'examYear', 'retentionDays', 'isPublic', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'disclaimerText', 'updatedAt']);
       allow delete: if false;
     }
 

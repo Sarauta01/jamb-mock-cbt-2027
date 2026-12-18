@@ -20,6 +20,7 @@ import {
   getAttemptStatusData,
   startExamSessionData,
 } from './services/cbtClient.ts';
+import { buildContactHref } from './utils/validation.ts';
 import type {
   ActiveAttemptPayload,
   Department,
@@ -97,6 +98,12 @@ export default function App() {
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
+
+  useEffect(() => {
+    if (systemSettings.platformName) {
+      document.title = `${systemSettings.platformName} — Free Public Practice Platform`;
+    }
+  }, [systemSettings.platformName]);
 
   // Recover active in-progress exam attempt if user refreshes or reconnects
   useEffect(() => {
@@ -271,28 +278,51 @@ export default function App() {
 
       <footer className="border-t border-slate-200 bg-white py-6 mt-12 no-print">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <p>
-            {systemSettings.platformName} · Free Public UTME Practice Platform · Practice Results Only
+          <p className="text-center sm:text-left">
+            {systemSettings.platformName}
+            {systemSettings.ownerName?.trim() ? ` · Operated by ${systemSettings.ownerName.trim()}` : ''}
+            {systemSettings.contactInfo?.trim() && (() => {
+              const rawContact = systemSettings.contactInfo.trim();
+              const link = buildContactHref(rawContact);
+              return (
+                <>
+                  {' · '}
+                  {link ? (
+                    <a
+                      href={link.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-emerald-800 hover:text-emerald-950 font-medium underline decoration-emerald-700/40 underline-offset-2"
+                    >
+                      {link.isWhatsApp ? `WhatsApp: ${rawContact}` : rawContact}
+                    </a>
+                  ) : (
+                    rawContact
+                  )}
+                </>
+              );
+            })()}
+            {' · '}Free Public Practice Platform · Practice Results Only
           </p>
-          <div className="flex items-center gap-5">
+          <div className="flex items-center gap-5 shrink-0">
             <button
               type="button"
               onClick={() => handleNavigate('home')}
-              className="hover:text-slate-900 cursor-pointer"
+              className="hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
             >
               Student Entry
             </button>
             <button
               type="button"
               onClick={() => handleNavigate('history')}
-              className="hover:text-slate-900 cursor-pointer"
+              className="hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
             >
               Recover History
             </button>
             <button
               type="button"
               onClick={() => handleNavigate('admin')}
-              className="hover:text-slate-900 cursor-pointer"
+              className="hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
             >
               Administrator Portal
             </button>

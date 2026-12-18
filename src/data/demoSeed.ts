@@ -101,6 +101,13 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   examYear: 2027,
   retentionDays: 90,
   isPublic: true,
+  ownerName: 'NaijaPrep UTME Initiative',
+  ownerBio:
+    'Independent free UTME Computer-Based Practice & IBASS subject readiness portal built for Nigerian prospective university candidates.',
+  contactInfo: '',
+  ownerPhotoUrl: '',
+  disclaimerText:
+    'This platform is an independent, 100% free educational practice portal created to help candidates prepare for the UTME. It is not affiliated with, endorsed by, or connected to the Joint Admissions and Matriculation Board (JAMB). All scores, mock questions, and subject combinations shown here are for practice purposes only and do not replace official JAMB UTME results, official IBASS verification, or JAMB portal registration.',
   updatedAt: SEED_ISO,
 };
 
