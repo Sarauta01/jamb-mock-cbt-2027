@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, HelpCircle, Printer, RotateCcw, XCircle } from 'lucide-react';
 import type { ExaminationResult, OptionLetter, ReviewOutcome } from '../types/cbt.ts';
+import { useQuestionCopyGuard } from '../utils/copyProtection.ts';
+import { MOCK_QUESTION_HEADING } from '../utils/validation.ts';
 
 interface ResultViewProps {
   result: ExaminationResult;
@@ -22,6 +24,7 @@ export const ResultView: React.FC<ResultViewProps> = ({
   onOpenHistory,
 }) => {
   const [filter, setFilter] = useState<'all' | ReviewOutcome>('all');
+  const { notice: copyNotice, guardProps } = useQuestionCopyGuard(true);
 
   const filteredItems = useMemo(() => {
     if (filter === 'all') return result.reviewItems;
@@ -124,7 +127,7 @@ export const ResultView: React.FC<ResultViewProps> = ({
       </section>
 
       {/* Complete Question-by-Question Answer History */}
-      <section className="space-y-4">
+      <section {...guardProps} className="space-y-4 protect-question-content no-print-questions">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-bold text-slate-900">
             Question-by-Question Answer History
@@ -169,8 +172,7 @@ export const ResultView: React.FC<ResultViewProps> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <span className="text-xs font-semibold text-slate-600 font-mono-tabular">
-                      Question {item.orderIndex + 1} · {item.subjectName}
-                      {item.isDemo ? ' · Demonstration Content' : ''}
+                      Question {item.orderIndex + 1} · {item.subjectName} · {MOCK_QUESTION_HEADING}
                     </span>
 
                     {item.outcome === 'correct' && (
@@ -251,6 +253,16 @@ export const ResultView: React.FC<ResultViewProps> = ({
           </div>
         )}
       </section>
+
+      {copyNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg no-print"
+        >
+          {copyNotice}
+        </div>
+      )}
     </main>
   );
 };

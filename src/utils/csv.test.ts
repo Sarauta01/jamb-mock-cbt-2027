@@ -82,3 +82,22 @@ test('CSV import applies statusOverride to all parsed rows when not csv default'
   assert.equal(draftAll.validRows[1].status, 'draft');
 });
 
+test('CSV import supports per-row tick-box status overrides and neutralizes English chapter topics', () => {
+  const csv = [
+    'subject_code,topic_name,stem,option_a,option_b,option_c,option_d,correct_option,explanation,image_url,status',
+    'ENG,Chapter 2: Fragility,Choose the nearest in meaning to FRUGAL.,thrifty,loud,idle,rude,A,Frugal means thrifty.,,draft',
+    'MTH,Algebra,Solve x + 2 = 5.,1,2,3,4,C,x = 3.,,published',
+  ].join('\n');
+
+  const parsed = parseQuestionImportCsv(
+    csv,
+    { ENG: 'eng', MTH: 'mth' },
+    'csv',
+    { 2: 'published', 3: 'draft' },
+  );
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.validRows[0].topicName, 'Comprehension and Passage Analysis');
+  assert.equal(parsed.validRows[0].status, 'published');
+  assert.equal(parsed.validRows[1].status, 'draft');
+});
+

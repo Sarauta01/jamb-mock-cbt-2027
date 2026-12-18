@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_SYSTEM_SETTINGS } from '../data/demoSeed.ts';
+import { DEFAULT_SYSTEM_SETTINGS, SEED_QUESTIONS } from '../data/demoSeed.ts';
 import {
   buildContactHref,
+  isCopyrightHintChapterTopic,
+  MOCK_QUESTION_HEADING,
   normalizeSystemSettingsUpdate,
   sanitizeOwnerPhotoUrl,
+  sanitizeTopicNameForSubject,
+  stripLegacyDemoPrefix,
 } from './validation.ts';
 
 test('normalizeSystemSettingsUpdate updates brand, owner info, passport, and disclaimer while preserving defaults', () => {
@@ -109,4 +113,43 @@ test('buildContactHref builds direct WhatsApp links for Nigerian and internation
   });
   assert.equal(buildContactHref('javascript:alert(1)'), null);
   assert.equal(buildContactHref(''), null);
+});
+
+test('isCopyrightHintChapterTopic and sanitizeTopicNameForSubject block English book chapter hints', () => {
+  assert.equal(
+    isCopyrightHintChapterTopic('eng', { id: 'top_eng_chapter_1_reality_check', name: 'Chapter 1: Reality Check' }),
+    true,
+  );
+  assert.equal(
+    isCopyrightHintChapterTopic('eng', { id: 'custom_id', name: 'Chapter 11: Collision' }),
+    true,
+  );
+  assert.equal(
+    isCopyrightHintChapterTopic('eng', { id: 'top_eng_lexis', name: 'Lexis and Structure' }),
+    false,
+  );
+  assert.equal(
+    isCopyrightHintChapterTopic('lit', { id: 'top_lit_chap1', name: 'Chapter 1: Plot Overview' }),
+    false,
+  );
+  assert.equal(
+    sanitizeTopicNameForSubject('eng', 'Chapter 2: Fragility'),
+    'Comprehension and Passage Analysis',
+  );
+  assert.equal(
+    sanitizeTopicNameForSubject('eng', 'Grammar and Concord'),
+    'Grammar and Concord',
+  );
+});
+
+test('stripLegacyDemoPrefix removes [Demo] markers and SEED_QUESTIONS use clean stems with MOCK_QUESTION_HEADING', () => {
+  assert.equal(MOCK_QUESTION_HEADING, 'Mock Practice Only');
+  assert.equal(stripLegacyDemoPrefix('[Demo] What is 2 + 2?'), 'What is 2 + 2?');
+  assert.equal(stripLegacyDemoPrefix('  [demo]  [DEMO]  Define osmosis.'), 'Define osmosis.');
+  assert.equal(stripLegacyDemoPrefix('Calculate the velocity.'), 'Calculate the velocity.');
+  assert.equal(
+    SEED_QUESTIONS.some((q) => /\[demo\]/i.test(q.stem)),
+    false,
+    'Seeded questions must not contain [Demo] in stems',
+  );
 });

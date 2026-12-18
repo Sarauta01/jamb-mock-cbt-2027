@@ -48,6 +48,33 @@ export function sanitizeSlugId(raw: string, prefix: string): string {
   return cleaned ? `${prefix}_${cleaned}` : `${prefix}_${Date.now()}`;
 }
 
+export function isCopyrightHintChapterTopic(
+  subjectId: string,
+  topic: { id?: string; name?: string },
+): boolean {
+  if (subjectId !== 'eng') return false;
+  const id = (topic.id ?? '').trim().toLowerCase();
+  const name = (topic.name ?? '').trim().toLowerCase();
+  if (id.startsWith('top_eng_chapter_')) return true;
+  if (/^chapter\s*\d+\b/i.test(name)) return true;
+  if (name.includes('lekki headmaster') || id.includes('lekki_headmaster')) return true;
+  return false;
+}
+
+export function sanitizeTopicNameForSubject(subjectId: string, topicName: string): string {
+  const trimmed = topicName.trim();
+  if (subjectId === 'eng' && isCopyrightHintChapterTopic('eng', { name: trimmed })) {
+    return 'Comprehension and Passage Analysis';
+  }
+  return trimmed.length >= 2 ? trimmed.slice(0, MAX_LENGTHS.topicName) : 'General';
+}
+
+export const MOCK_QUESTION_HEADING = 'Mock Practice Only';
+
+export function stripLegacyDemoPrefix(stem: string): string {
+  return stem.replace(/^(?:\s*\[demo\]\s*)+/i, '').trim();
+}
+
 export function validateStudentName(name: unknown): { valid: boolean; cleaned: string; error?: string } {
   if (typeof name !== 'string') {
     return { valid: false, cleaned: '', error: 'Please enter your name or nickname.' };

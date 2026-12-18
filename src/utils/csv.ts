@@ -1,5 +1,11 @@
 import type { CsvStatusOverride, OptionLetter, QuestionFull, QuestionStatus } from '../types/cbt.ts';
-import { isValidEntityId, validateQuestionInput, sanitizeImageUrl } from './validation.ts';
+import {
+  isValidEntityId,
+  sanitizeImageUrl,
+  sanitizeTopicNameForSubject,
+  stripLegacyDemoPrefix,
+  validateQuestionInput,
+} from './validation.ts';
 
 export const QUESTION_CSV_HEADERS = [
   'subject_code',
@@ -147,6 +153,7 @@ export function parseQuestionImportCsv(
   csvText: string,
   subjectCodeToId: Record<string, string>,
   statusOverride: CsvStatusOverride = 'csv',
+  rowStatuses?: Record<number, QuestionStatus>,
 ): CsvImportParseResult {
   const rows = parseCsvRows(csvText);
   if (rows.length < 2) {
@@ -190,8 +197,8 @@ export function parseQuestionImportCsv(
       continue;
     }
 
-    const topicName = getCol(row, 'topic_name') || 'General';
-    const stem = getCol(row, 'stem');
+    const topicName = sanitizeTopicNameForSubject(subjectId, getCol(row, 'topic_name') || 'General');
+    const stem = stripLegacyDemoPrefix(getCol(row, 'stem'));
     const optionA = getCol(row, 'option_a');
     const optionB = getCol(row, 'option_b');
     const optionC = getCol(row, 'option_c');
@@ -204,8 +211,12 @@ export function parseQuestionImportCsv(
       statusRaw === 'published' || statusRaw === 'approved' || statusRaw === 'archived'
         ? statusRaw
         : 'draft';
-    const status: QuestionStatus =
-      statusOverride && statusOverride !== 'csv' ? statusOverride : rowStatus;
+    const explicitRowStatus = rowStatuses?.[rowNumber];
+    const status: QuestionStatus = explicitRowStatus
+      ? explicitRowStatus
+      : statusOverride && statusOverride !== 'csv'
+      ? statusOverride
+      : rowStatus;
 
     const validation = validateQuestionInput({
       subjectId,

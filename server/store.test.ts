@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bulkDeleteQuestionsFromStore,
+  bulkUpdateQuestionStatusInStore,
   createGuestSessionRecord,
   finalizeAttemptOnServer,
   getActiveAttemptStatus,
@@ -12,6 +13,7 @@ import {
   restoreDemoQuestionsInStore,
   startFullUtmeAttempt,
 } from './store.ts';
+import { SEED_QUESTIONS } from '../src/data/demoSeed.ts';
 
 test('guest session generates unique recovery code and verified 4-subject combination', () => {
   const session = createGuestSessionRecord({
@@ -26,26 +28,33 @@ test('guest session generates unique recovery code and verified 4-subject combin
 });
 
 test('startFullUtmeAttempt creates 180 questions without leaking correctOption or explanation', () => {
-  const session = createGuestSessionRecord({
-    studentName: 'Tunde Adeyemi',
-    departmentId: 'dept_computer_science',
-  });
-  assert.ok(!('error' in session));
+  const state = getDbState();
+  const originalQuestions = state.questions;
+  state.questions = structuredClone(SEED_QUESTIONS);
+  try {
+    const session = createGuestSessionRecord({
+      studentName: 'Tunde Adeyemi',
+      departmentId: 'dept_computer_science',
+    });
+    assert.ok(!('error' in session));
 
-  const started = startFullUtmeAttempt({
-    guestId: session.guestId,
-    recoveryTokenHash: session.recoveryTokenHash,
-    studentName: session.studentName,
-    departmentId: 'dept_computer_science',
-  });
-  assert.ok(!('error' in started));
+    const started = startFullUtmeAttempt({
+      guestId: session.guestId,
+      recoveryTokenHash: session.recoveryTokenHash,
+      studentName: session.studentName,
+      departmentId: 'dept_computer_science',
+    });
+    assert.ok(!('error' in started));
 
-  const { attempt } = started;
-  assert.equal(attempt.totalQuestions, 180);
-  assert.equal(attempt.durationMinutes, 120);
-  for (const q of attempt.questions) {
-    assert.equal('correctOption' in q, false, 'correctOption must never be sent before submission');
-    assert.equal('explanation' in q, false, 'explanation must never be sent before submission');
+    const { attempt } = started;
+    assert.equal(attempt.totalQuestions, 180);
+    assert.equal(attempt.durationMinutes, 120);
+    for (const q of attempt.questions) {
+      assert.equal('correctOption' in q, false, 'correctOption must never be sent before submission');
+      assert.equal('explanation' in q, false, 'explanation must never be sent before submission');
+    }
+  } finally {
+    state.questions = originalQuestions;
   }
 });
 
@@ -79,47 +88,53 @@ test('server-side expiration auto-finalizes attempt when clock passes expiresAtM
 });
 
 test('manual submission scores answered, wrong, and unanswered questions accurately', () => {
-  const session = createGuestSessionRecord({
-    studentName: 'Ibrahim Musa',
-    departmentId: 'dept_economics',
-  });
-  assert.ok(!('error' in session));
-
-  const started = startFullUtmeAttempt({
-    guestId: session.guestId,
-    recoveryTokenHash: session.recoveryTokenHash,
-    studentName: session.studentName,
-    departmentId: 'dept_economics',
-  });
-  assert.ok(!('error' in started));
-
-  const { attempt } = started;
-  const q0 = attempt.questions[0];
-  const q1 = attempt.questions[1];
   const state = getDbState();
-  const key0 = state.questions.find((q) => q.id === q0.id)!;
-  const key1 = state.questions.find((q) => q.id === q1.id)!;
+  const originalQuestions = state.questions;
+  state.questions = structuredClone(SEED_QUESTIONS);
+  try {
+    const session = createGuestSessionRecord({
+      studentName: 'Ibrahim Musa',
+      departmentId: 'dept_economics',
+    });
+    assert.ok(!('error' in session));
 
-  attempt.answers[q0.id] = {
-    questionId: q0.id,
-    selectedOption: key0.correctOption,
-    isFlagged: false,
-    updatedAtMs: Date.now(),
-  };
-  attempt.answers[q1.id] = {
-    questionId: q1.id,
-    selectedOption: key1.correctOption === 'A' ? 'B' : 'A',
-    isFlagged: true,
-    updatedAtMs: Date.now(),
-  };
+    const started = startFullUtmeAttempt({
+      guestId: session.guestId,
+      recoveryTokenHash: session.recoveryTokenHash,
+      studentName: session.studentName,
+      departmentId: 'dept_economics',
+    });
+    assert.ok(!('error' in started));
 
-  const result = finalizeAttemptOnServer(attempt, 'manual');
-  assert.equal(result.correctAnswers, 1);
-  assert.equal(result.incorrectAnswers, 1);
-  assert.equal(result.unansweredQuestions, 178);
-  assert.equal(result.reviewItems[0].outcome, 'correct');
-  assert.equal(result.reviewItems[1].outcome, 'incorrect');
-  assert.equal(result.reviewItems[2].outcome, 'unanswered');
+    const { attempt } = started;
+    const q0 = attempt.questions[0];
+    const q1 = attempt.questions[1];
+    const key0 = state.questions.find((q) => q.id === q0.id)!;
+    const key1 = state.questions.find((q) => q.id === q1.id)!;
+
+    attempt.answers[q0.id] = {
+      questionId: q0.id,
+      selectedOption: key0.correctOption,
+      isFlagged: false,
+      updatedAtMs: Date.now(),
+    };
+    attempt.answers[q1.id] = {
+      questionId: q1.id,
+      selectedOption: key1.correctOption === 'A' ? 'B' : 'A',
+      isFlagged: true,
+      updatedAtMs: Date.now(),
+    };
+
+    const result = finalizeAttemptOnServer(attempt, 'manual');
+    assert.equal(result.correctAnswers, 1);
+    assert.equal(result.incorrectAnswers, 1);
+    assert.equal(result.unansweredQuestions, 178);
+    assert.equal(result.reviewItems[0].outcome, 'correct');
+    assert.equal(result.reviewItems[1].outcome, 'incorrect');
+    assert.equal(result.reviewItems[2].outcome, 'unanswered');
+  } finally {
+    state.questions = originalQuestions;
+  }
 });
 
 test('CSV import supports upsert in-place update, replace_subjects, and replace_all, plus bulk delete & restore', () => {
@@ -226,6 +241,37 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
     });
     assert.ok(restored.restoredCount >= 540);
     assert.ok(state.questions.length > 540);
+
+    // 8. Bulk status update supports selected IDs and applyToAll scoped by subject
+    const sampleIds = state.questions.slice(0, 2).map((q) => q.id);
+    const draftedSelected = bulkUpdateQuestionStatusInStore({
+      ids: sampleIds,
+      status: 'draft',
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.equal(draftedSelected.updatedCount, 2);
+    assert.ok(sampleIds.every((id) => state.questions.find((q) => q.id === id)?.status === 'draft'));
+
+    const publishedSelected = bulkUpdateQuestionStatusInStore({
+      ids: sampleIds,
+      status: 'published',
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.equal(publishedSelected.updatedCount, 2);
+    assert.ok(sampleIds.every((id) => state.questions.find((q) => q.id === id)?.status === 'published'));
+
+    const draftedEngAll = bulkUpdateQuestionStatusInStore({
+      applyToAll: true,
+      subjectId: 'eng',
+      status: 'draft',
+      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorRole: 'super_admin',
+    });
+    assert.ok(draftedEngAll.updatedCount > 0);
+    assert.ok(state.questions.filter((q) => q.subjectId === 'eng').every((q) => q.status === 'draft'));
+    assert.ok(state.questions.some((q) => q.subjectId === 'mth' && q.status === 'published'));
   } finally {
     state.questions = originalQuestions;
     state.auditLogs = originalAuditLogs;

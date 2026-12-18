@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
@@ -9,7 +10,9 @@ import { createRateLimiter } from './server/rateLimiter.ts';
 import {
   BOOTSTRAPPED_OWNER_EMAIL,
   bulkDeleteQuestionsFromStore,
+  bulkUpdateQuestionStatusInStore,
   createGuestSessionRecord,
+  deleteTopicFromStore,
   finalizeAttemptOnServer,
   generateEntityId,
   getActiveAttemptStatus,
@@ -44,6 +47,7 @@ import {
   RECOVERY_CODE_PATTERN,
   sanitizeImageUrl,
   sanitizeSlugId,
+  stripLegacyDemoPrefix,
   SUBJECT_CODE_PATTERN,
   validateQuestionInput,
   validateStudentName,
@@ -759,7 +763,7 @@ async function startServer() {
       id,
       subjectId: String(body.subjectId),
       topicId: String(body.topicId),
-      stem: String(body.stem).trim(),
+      stem: stripLegacyDemoPrefix(String(body.stem)),
       optionA: String(body.optionA).trim(),
       optionB: String(body.optionB).trim(),
       optionC: String(body.optionC).trim(),
@@ -804,7 +808,7 @@ async function startServer() {
 
     q.subjectId = String(merged.subjectId);
     q.topicId = String(merged.topicId);
-    q.stem = String(merged.stem).trim();
+    q.stem = stripLegacyDemoPrefix(String(merged.stem));
     q.optionA = String(merged.optionA).trim();
     q.optionB = String(merged.optionB).trim();
     q.optionC = String(merged.optionC).trim();
@@ -870,6 +874,50 @@ async function startServer() {
     res.json(result);
   });
 
+  app.post('/api/admin/questions/bulk-status', requireAdmin, (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : undefined;
+    const applyToAll = Boolean(req.body?.applyToAll);
+    const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId : undefined;
+    const rawStatus = String(req.body?.status || '');
+    if (
+      rawStatus !== 'published' &&
+      rawStatus !== 'draft' &&
+      rawStatus !== 'approved' &&
+      rawStatus !== 'archived'
+    ) {
+      res.status(400).json({ error: 'Invalid target question status.' });
+      return;
+    }
+
+    if (!applyToAll && (!ids || ids.length === 0)) {
+      res.status(400).json({ error: 'Select at least one question to update.' });
+      return;
+    }
+
+    const result = bulkUpdateQuestionStatusInStore({
+      ids,
+      applyToAll,
+      subjectId,
+      status: rawStatus as QuestionStatus,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    res.json(result);
+  });
+
+  app.delete('/api/admin/topics/:id', requireAdmin, (req, res) => {
+    const result = deleteTopicFromStore({
+      topicId: req.params.id,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    if (!result.deleted) {
+      res.status(404).json({ error: 'Topic not found.' });
+      return;
+    }
+    res.json(result);
+  });
+
   app.post('/api/admin/questions/restore-demo', requireAdmin, (req, res) => {
     const result = restoreDemoQuestionsInStore({
       actorEmail: req.adminUser!.email,
@@ -890,6 +938,21 @@ async function startServer() {
         ? rawStatus
         : 'csv';
 
+    let rowStatuses: Record<number, QuestionStatus> | undefined;
+    if (req.body?.rowStatuses && typeof req.body.rowStatuses === 'object') {
+      rowStatuses = {};
+      for (const [k, v] of Object.entries(req.body.rowStatuses as Record<string, unknown>)) {
+        const rowNum = Number(k);
+        if (
+          Number.isInteger(rowNum) &&
+          rowNum >= 2 &&
+          (v === 'draft' || v === 'approved' || v === 'published' || v === 'archived')
+        ) {
+          rowStatuses[rowNum] = v;
+        }
+      }
+    }
+
     if (!csvText.trim()) {
       res.status(400).json({ error: 'CSV content is empty.' });
       return;
@@ -900,6 +963,7 @@ async function startServer() {
       isDemo: markAsDemo,
       importMode,
       statusOverride,
+      rowStatuses,
       actorEmail: req.adminUser!.email,
       actorRole: req.adminUser!.role,
     });
@@ -1041,6 +1105,8 @@ async function startServer() {
     res.json({ systemSettings: state.systemSettings });
   });
 
+  const httpServer = http.createServer(app);
+
   // ------------------------------------------------------------------
   // Frontend Serving (Vite Dev Middleware vs Production Static)
   // ------------------------------------------------------------------
@@ -1053,14 +1119,18 @@ async function startServer() {
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR !== 'true',
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
   const PORT = Number(process.env.PORT || 3000);
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`NaijaPrep UTME CBT server listening on http://0.0.0.0:${PORT}`);
   });
 }

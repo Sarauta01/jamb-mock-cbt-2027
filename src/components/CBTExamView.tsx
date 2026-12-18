@@ -20,6 +20,8 @@ import type {
   OptionLetter,
 } from '../types/cbt.ts';
 import { computeRemainingSeconds } from '../utils/examLogic.ts';
+import { useQuestionCopyGuard } from '../utils/copyProtection.ts';
+import { MOCK_QUESTION_HEADING } from '../utils/validation.ts';
 import {
   fetchServerTimeMs,
   saveExamAnswersData,
@@ -63,6 +65,7 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
   const autoSubmittedRef = useRef(false);
   const answersRef = useRef(answers);
   answersRef.current = answers;
+  const { notice: copyNotice, guardProps } = useQuestionCopyGuard(true);
 
   const currentQuestion = attempt.questions[currentIndex];
 
@@ -291,7 +294,10 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
   const pendingCount = Object.keys(pendingQueue).length;
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col">
+    <div
+      {...guardProps}
+      className="min-h-screen bg-slate-100 flex flex-col protect-question-content no-print-questions"
+    >
       {/* Compact Sticky CBT Header (stays well below 15% mobile height cap) */}
       <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3">
@@ -405,8 +411,7 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
             <div className="space-y-0.5">
               <p className="text-xs font-semibold text-emerald-800">
-                {currentQuestion.subjectName}
-                {currentQuestion.isDemo ? ' · Demonstration Content' : ''}
+                {currentQuestion.subjectName} · {MOCK_QUESTION_HEADING}
               </p>
               <h2 className="text-base sm:text-lg font-bold text-slate-900 font-mono-tabular">
                 Question {currentIndex + 1} of {attempt.totalQuestions}
@@ -718,6 +723,16 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {copyNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-50 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg"
+        >
+          {copyNotice}
         </div>
       )}
     </div>

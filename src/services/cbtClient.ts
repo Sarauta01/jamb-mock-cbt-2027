@@ -29,11 +29,14 @@ import {
   validateDepartmentCombination,
 } from '../utils/examLogic.ts';
 import {
+  isCopyrightHintChapterTopic,
   normalizeRecoveryCode,
   normalizeSystemSettingsUpdate,
   RECOVERY_CODE_PATTERN,
   sanitizeImageUrl,
   sanitizeSlugId,
+  sanitizeTopicNameForSubject,
+  stripLegacyDemoPrefix,
   SUBJECT_CODE_PATTERN,
   validateQuestionInput,
   validateStudentName,
@@ -418,7 +421,7 @@ async function loadStaticCatalogFromFirestoreAndSeed(): Promise<{
           id: String(data.id || d.id),
           subjectId: String(data.subjectId || ''),
           topicId: String(data.topicId || ''),
-          stem: String(data.stem || ''),
+          stem: stripLegacyDemoPrefix(String(data.stem || '')),
           optionA: String(data.optionA || ''),
           optionB: String(data.optionB || ''),
           optionC: String(data.optionC || ''),
@@ -487,7 +490,9 @@ async function loadStaticCatalogFromFirestoreAndSeed(): Promise<{
 
   return {
     subjects: mergeById(SEED_SUBJECTS, fsSubjects),
-    topics: mergeById(SEED_TOPICS, fsTopics),
+    topics: mergeById(SEED_TOPICS, fsTopics).filter(
+      (t) => !isCopyrightHintChapterTopic(t.subjectId, t),
+    ),
     departments: mergeById(SEED_DEPARTMENTS, fsDepartments),
     combinations: mergeById(SEED_COMBINATIONS, fsCombinations),
     questionsPublic: mergeById(visibleSeedPublic, fsQuestions),
@@ -1047,10 +1052,16 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
     SEED_SUBJECTS,
     subSnap ? subSnap.docs.map((d) => ({ ...(d.data() as Subject), id: String(d.data().id || d.id) })) : [],
   );
-  const topics = mergeById(
-    SEED_TOPICS,
-    topSnap ? topSnap.docs.map((d) => ({ ...(d.data() as Topic), id: String(d.data().id || d.id) })) : [],
+  const rawFsTopics: Topic[] = topSnap
+    ? topSnap.docs.map((d) => ({ ...(d.data() as Topic), id: String(d.data().id || d.id) }))
+    : [];
+  const flaggedChapterTopics = rawFsTopics.filter((t) =>
+    isCopyrightHintChapterTopic(t.subjectId, t),
   );
+  const flaggedTopicIdSet = new Set(flaggedChapterTopics.map((t) => t.id));
+  const cleanFsTopics = rawFsTopics.filter((t) => !isCopyrightHintChapterTopic(t.subjectId, t));
+
+  const topics = mergeById(SEED_TOPICS, cleanFsTopics);
   const departments = mergeById(
     SEED_DEPARTMENTS,
     deptSnap ? deptSnap.docs.map((d) => ({ ...(d.data() as Department), id: String(d.data().id || d.id) })) : [],
@@ -1073,7 +1084,7 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
     }
   }
 
-  const fsFullQuestions: QuestionFull[] = qSnap
+  const rawFsQuestions: QuestionFull[] = qSnap
     ? qSnap.docs.map((d) => {
         const qd = d.data() as QuestionPublic;
         const id = String(qd.id || d.id);
@@ -1088,6 +1099,69 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
         };
       })
     : [];
+
+  const questionsToReassign = rawFsQuestions.filter(
+    (q) =>
+      q.subjectId === 'eng' &&
+      (flaggedTopicIdSet.has(q.topicId) || isCopyrightHintChapterTopic('eng', { id: q.topicId })),
+  );
+
+  if (flaggedChapterTopics.length > 0 || questionsToReassign.length > 0) {
+    try {
+      for (let i = 0; i < questionsToReassign.length; i += 150) {
+        const chunk = questionsToReassign.slice(i, i + 150);
+        const batch = writeBatch(db);
+        for (const q of chunk) {
+          batch.update(doc(db, 'questions', q.id), {
+            topicId: 'top_eng_comp',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      for (let i = 0; i < flaggedChapterTopics.length; i += 150) {
+        const chunk = flaggedChapterTopics.slice(i, i + 150);
+        const batch = writeBatch(db);
+        for (const t of chunk) {
+          batch.delete(doc(db, 'topics', t.id));
+        }
+        await batch.commit();
+      }
+    } catch {
+      // Filtered out from UI even if write cleanup is skipped
+    }
+  }
+
+  const questionsWithLegacyDemo = rawFsQuestions.filter((q) => /^\s*\[demo\]/i.test(q.stem || ''));
+  if (questionsWithLegacyDemo.length > 0) {
+    try {
+      for (let i = 0; i < questionsWithLegacyDemo.length; i += 150) {
+        const chunk = questionsWithLegacyDemo.slice(i, i + 150);
+        const batch = writeBatch(db);
+        for (const q of chunk) {
+          batch.update(doc(db, 'questions', q.id), {
+            stem: stripLegacyDemoPrefix(q.stem),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch {
+      // Normalized in memory below even if write cleanup is skipped
+    }
+  }
+
+  const fsFullQuestions: QuestionFull[] = rawFsQuestions.map((q) => {
+    const cleanStem = stripLegacyDemoPrefix(String(q.stem || ''));
+    const nextTopicId =
+      q.subjectId === 'eng' &&
+      (flaggedTopicIdSet.has(q.topicId) || isCopyrightHintChapterTopic('eng', { id: q.topicId }))
+        ? 'top_eng_comp'
+        : q.topicId;
+    return cleanStem !== q.stem || nextTopicId !== q.topicId
+      ? { ...q, stem: cleanStem, topicId: nextTopicId }
+      : q;
+  });
 
   const visibleSeeds = filterVisibleSeedQuestions(SEED_QUESTIONS, bankState);
   const hiddenSeedCount = SEED_QUESTIONS.length - visibleSeeds.length;
@@ -1555,7 +1629,7 @@ export async function adminSaveQuestionData(
     batch.update(doc(db, 'questions', id), {
       subjectId: payload.subjectId,
       topicId: payload.topicId,
-      stem: payload.stem.trim(),
+      stem: stripLegacyDemoPrefix(payload.stem),
       optionA: payload.optionA.trim(),
       optionB: payload.optionB.trim(),
       optionC: payload.optionC.trim(),
@@ -1577,7 +1651,7 @@ export async function adminSaveQuestionData(
       id,
       subjectId: payload.subjectId,
       topicId: payload.topicId,
-      stem: payload.stem.trim(),
+      stem: stripLegacyDemoPrefix(payload.stem),
       optionA: payload.optionA.trim(),
       optionB: payload.optionB.trim(),
       optionC: payload.optionC.trim(),
@@ -1775,10 +1849,163 @@ export async function adminRestoreDemoQuestionsData(
     'RESTORE_DEMO_QUESTIONS',
     'questions',
     'demo_seed_bank',
-    `Restored ${restoredCount} demonstration sample questions`,
+    `Restored ${restoredCount} built-in mock sample questions`,
   );
 
   return { restoredCount };
+}
+
+async function applyBulkStatusToFirestore(params: {
+  ids?: string[];
+  applyToAll?: boolean;
+  subjectId?: string;
+  status: QuestionStatus;
+  actorEmail?: string;
+}): Promise<number> {
+  const scopeSubject = params.subjectId && params.subjectId !== 'all' ? params.subjectId : null;
+  const [qSnap, bankState] = await Promise.all([
+    getDocs(collection(db, 'questions')).catch(() => null),
+    readQuestionBankStateFromFirestore(),
+  ]);
+
+  const existingFsDocs = qSnap
+    ? qSnap.docs.map((d) => ({
+        id: String(d.data().id || d.id),
+        subjectId: String(d.data().subjectId || ''),
+      }))
+    : [];
+  const existingFsIdSet = new Set(existingFsDocs.map((d) => d.id));
+  const visibleSeeds = filterVisibleSeedQuestions(SEED_QUESTIONS, bankState);
+  const targetIdSet = new Set((params.ids || []).filter(Boolean));
+
+  const fsToUpdateIds = existingFsDocs
+    .filter((d) =>
+      params.applyToAll ? !scopeSubject || d.subjectId === scopeSubject : targetIdSet.has(d.id),
+    )
+    .map((d) => d.id);
+
+  const seedsToMaterialize = visibleSeeds.filter(
+    (s) =>
+      !existingFsIdSet.has(s.id) &&
+      (params.applyToAll ? !scopeSubject || s.subjectId === scopeSubject : targetIdSet.has(s.id)),
+  );
+
+  for (let i = 0; i < fsToUpdateIds.length; i += 150) {
+    const chunk = fsToUpdateIds.slice(i, i + 150);
+    const batch = writeBatch(db);
+    for (const qId of chunk) {
+      batch.update(doc(db, 'questions', qId), {
+        status: params.status,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+
+  for (let i = 0; i < seedsToMaterialize.length; i += 100) {
+    const chunk = seedsToMaterialize.slice(i, i + 100);
+    const batch = writeBatch(db);
+    for (const s of chunk) {
+      batch.set(doc(db, 'questions', s.id), {
+        id: s.id,
+        subjectId: s.subjectId,
+        topicId: s.topicId,
+        stem: s.stem,
+        optionA: s.optionA,
+        optionB: s.optionB,
+        optionC: s.optionC,
+        optionD: s.optionD,
+        imageUrl: s.imageUrl || '',
+        status: params.status,
+        isDemo: s.isDemo,
+        createdBy: (params.actorEmail || s.createdBy || 'admin').slice(0, 128),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'question_keys', s.id), {
+        questionId: s.id,
+        correctOption: s.correctOption,
+        explanation: s.explanation || '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+
+  return fsToUpdateIds.length + seedsToMaterialize.length;
+}
+
+export async function adminBulkUpdateQuestionStatusData(
+  token: string,
+  params: {
+    ids?: string[];
+    applyToAll?: boolean;
+    subjectId?: string;
+    status: QuestionStatus;
+  },
+): Promise<{ updatedCount: number }> {
+  if (await isBackendAvailable()) {
+    const res = (await adminFetchServer(token, '/api/admin/questions/bulk-status', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })) as { updatedCount: number; updatedQuestions?: QuestionFull[] };
+    await applyBulkStatusToFirestore(params).catch(() => undefined);
+    return { updatedCount: res.updatedCount };
+  }
+
+  const admin = await verifyStaticAdmin();
+  const scopeSubject = params.subjectId && params.subjectId !== 'all' ? params.subjectId : null;
+  const updatedCount = await applyBulkStatusToFirestore({
+    ...params,
+    actorEmail: admin.email,
+  });
+
+  await logStaticAdminAudit(
+    admin,
+    'BULK_UPDATE_QUESTION_STATUS',
+    'questions',
+    scopeSubject ?? 'bulk_questions',
+    `Set ${updatedCount} question(s) to ${params.status}${scopeSubject ? ` in ${scopeSubject}` : ''}`,
+  );
+
+  return { updatedCount };
+}
+
+export async function adminDeleteTopicData(token: string, topicId: string): Promise<void> {
+  if (await isBackendAvailable()) {
+    await adminFetchServer(token, `/api/admin/topics/${encodeURIComponent(topicId)}`, {
+      method: 'DELETE',
+    });
+  } else {
+    const admin = await verifyStaticAdmin();
+    await logStaticAdminAudit(admin, 'DELETE_TOPIC', 'topics', topicId, `Deleted topic ${topicId}`);
+  }
+
+  try {
+    const [topSnap, qSnap] = await Promise.all([
+      getDocs(collection(db, 'topics')).catch(() => null),
+      getDocs(query(collection(db, 'questions'), where('topicId', '==', topicId))).catch(() => null),
+    ]);
+    const targetDoc = topSnap?.docs.find((d) => String(d.data().id || d.id) === topicId);
+    const subjectId = targetDoc ? String(targetDoc.data().subjectId || '') : '';
+    const fallbackTopicId = subjectId === 'eng' ? 'top_eng_comp' : `${subjectId || 'gen'}_general`;
+    if (qSnap && !qSnap.empty) {
+      for (let i = 0; i < qSnap.docs.length; i += 150) {
+        const chunk = qSnap.docs.slice(i, i + 150);
+        const batch = writeBatch(db);
+        for (const qDoc of chunk) {
+          batch.update(doc(db, 'questions', qDoc.id), {
+            topicId: fallbackTopicId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    }
+    await deleteDoc(doc(db, 'topics', topicId)).catch(() => undefined);
+  } catch {
+    // Best-effort Firestore cleanup when backend handles authoritative state
+  }
 }
 
 async function syncBatchQuestionsToFirestore(questions: QuestionFull[]): Promise<void> {
@@ -1839,6 +2066,7 @@ export async function adminImportCsvData(
   isDemo: boolean,
   importMode: CsvImportMode = 'upsert',
   statusOverride: CsvStatusOverride = 'csv',
+  rowStatuses?: Record<number, QuestionStatus>,
 ): Promise<{
   importedCount: number;
   insertedCount?: number;
@@ -1849,7 +2077,7 @@ export async function adminImportCsvData(
   if (await isBackendAvailable()) {
     const res = (await adminFetchServer(token, '/api/admin/questions/import-csv', {
       method: 'POST',
-      body: JSON.stringify({ csvText, isDemo, importMode, statusOverride }),
+      body: JSON.stringify({ csvText, isDemo, importMode, statusOverride, rowStatuses }),
     })) as {
       importedCount: number;
       insertedCount?: number;
@@ -1889,14 +2117,14 @@ export async function adminImportCsvData(
   const topics = mergeById(
     SEED_TOPICS,
     topSnap ? topSnap.docs.map((d) => ({ ...(d.data() as Topic), id: String(d.data().id || d.id) })) : [],
-  );
+  ).filter((t) => !isCopyrightHintChapterTopic(t.subjectId, t));
 
   const subjectCodeToId: Record<string, string> = {};
   for (const s of subjects) {
     subjectCodeToId[s.code.toUpperCase()] = s.id;
   }
 
-  const parsed = parseQuestionImportCsv(csvText, subjectCodeToId, statusOverride);
+  const parsed = parseQuestionImportCsv(csvText, subjectCodeToId, statusOverride, rowStatuses);
   if (parsed.validRows.length === 0) {
     throw new Error(parsed.errors[0]?.message || 'No valid question rows found in CSV.');
   }
@@ -1970,7 +2198,7 @@ export async function adminImportCsvData(
     const subId = subjectCodeToId[row.subjectCode.toUpperCase()];
     if (!subId) continue;
 
-    const safeTopicName = row.topicName.trim().length >= 2 ? row.topicName.trim().slice(0, 140) : 'General';
+    const safeTopicName = sanitizeTopicNameForSubject(subId, row.topicName);
     const candidateTopicId = sanitizeSlugId(`${subId}_${safeTopicName}`, 'top');
     let topic = knownTopics.find(
       (t) =>

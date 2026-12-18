@@ -378,35 +378,46 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
       <section className="space-y-6">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4">
-            <div className="flex items-start gap-4">
-              {safeOwnerPhoto && !ownerPhotoFailed ? (
-                <img
-                  src={safeOwnerPhoto}
-                  alt={`${ownerName} passport photograph`}
-                  referrerPolicy="no-referrer"
-                  onError={() => setOwnerPhotoFailed(true)}
-                  className="w-20 h-24 rounded-lg object-cover object-top border border-slate-200 shrink-0 bg-slate-100"
-                />
-              ) : (
-                <div
-                  aria-label="Owner passport photo slot"
-                  className="w-20 h-24 rounded-lg border border-slate-200 bg-slate-100 text-slate-400 flex flex-col items-center justify-center shrink-0 text-center px-1"
-                >
-                  <User className="w-7 h-7 mb-1" aria-hidden="true" />
-                  <span className="text-[10px] font-medium leading-tight text-slate-500">
-                    Owner Portrait
-                  </span>
-                </div>
-              )}
+            <div className="space-y-4">
+              <div className="flex items-center gap-4">
+                {safeOwnerPhoto && !ownerPhotoFailed ? (
+                  <img
+                    src={safeOwnerPhoto}
+                    alt={`${ownerName} passport photograph`}
+                    referrerPolicy="no-referrer"
+                    onError={() => setOwnerPhotoFailed(true)}
+                    className="w-20 h-24 rounded-lg object-cover object-top border border-slate-200 shrink-0 bg-slate-100"
+                  />
+                ) : (
+                  <div
+                    aria-label="Owner passport photo slot"
+                    className="w-20 h-24 rounded-lg border border-slate-200 bg-slate-100 text-slate-400 flex flex-col items-center justify-center shrink-0 text-center px-1"
+                  >
+                    <User className="w-7 h-7 mb-1" aria-hidden="true" />
+                    <span className="text-[10px] font-medium leading-tight text-slate-500">
+                      Owner Portrait
+                    </span>
+                  </div>
+                )}
 
-              <div className="space-y-1.5 min-w-0">
-                <h2 className="text-base font-bold text-slate-900">
-                  Platform Brand &amp; Ownership
-                </h2>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  {ownerBio}
-                </p>
+                <div className="space-y-1 min-w-0">
+                  <h2 className="text-base font-bold text-slate-900">
+                    Platform Brand &amp; Ownership
+                  </h2>
+                  <p className="text-sm font-semibold text-emerald-900 truncate">
+                    {ownerName}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {systemSettings.platformName}
+                  </p>
+                </div>
               </div>
+
+              {ownerBio && (
+                <blockquote className="border-l-2 border-emerald-700 bg-emerald-50/50 rounded-r-lg px-4 py-3 text-sm text-slate-700 leading-relaxed">
+                  {ownerBio}
+                </blockquote>
+              )}
             </div>
 
             <dl className="divide-y divide-slate-100 border-t border-slate-100 text-xs">
@@ -476,8 +487,8 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
                 school names, or passwords from students. Only your chosen display name/nickname,
                 selected department, practice answers, and hashed recovery code are stored so you can
                 review your own practice history for up to <strong>{systemSettings.retentionDays} days</strong>{' '}
-                in line with Nigeria Data Protection principles. Bundled sample questions are clearly
-                marked as demonstration content.
+                in line with Nigeria Data Protection principles. All practice questions are clearly
+                marked as Mock Practice Only.
               </p>
             </div>
           </div>

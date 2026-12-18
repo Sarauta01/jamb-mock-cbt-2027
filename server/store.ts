@@ -26,6 +26,7 @@ import type {
   QuestionFull,
   QuestionKey,
   QuestionPublic,
+  QuestionStatus,
   Subject,
   SubmissionReason,
   SystemSettings,
@@ -38,7 +39,12 @@ import {
   resolveCombinationSubjects,
   scoreExamAttempt,
 } from '../src/utils/examLogic.ts';
-import { sanitizeSlugId } from '../src/utils/validation.ts';
+import {
+  isCopyrightHintChapterTopic,
+  sanitizeSlugId,
+  sanitizeTopicNameForSubject,
+  stripLegacyDemoPrefix,
+} from '../src/utils/validation.ts';
 
 export const BOOTSTRAPPED_OWNER_EMAIL = 'tahirsanialhassan3@gmail.com';
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -132,6 +138,27 @@ function loadState(): ServerDatabaseState {
       const raw = fs.readFileSync(STORE_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<ServerDatabaseState>;
       const base = createInitialState();
+      const rawTopics =
+        Array.isArray(parsed.topics) && parsed.topics.length > 0 ? parsed.topics : base.topics;
+      const cleanTopics = rawTopics.filter((t) => !isCopyrightHintChapterTopic(t.subjectId, t));
+      const cleanTopicIds = new Set(cleanTopics.map((t) => t.id));
+      for (const seedTopic of base.topics) {
+        if (!cleanTopicIds.has(seedTopic.id)) {
+          cleanTopics.push(seedTopic);
+          cleanTopicIds.add(seedTopic.id);
+        }
+      }
+      const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : base.questions;
+      const cleanQuestions = rawQuestions.map((q) => {
+        const cleanStem = stripLegacyDemoPrefix(String(q.stem || ''));
+        const nextTopicId =
+          q.subjectId === 'eng' && isCopyrightHintChapterTopic('eng', { id: q.topicId })
+            ? 'top_eng_comp'
+            : q.topicId;
+        return cleanStem !== q.stem || nextTopicId !== q.topicId
+          ? { ...q, stem: cleanStem, topicId: nextTopicId }
+          : q;
+      });
       return {
         ...base,
         ...parsed,
@@ -140,10 +167,10 @@ function loadState(): ServerDatabaseState {
           ...(parsed.administrators ?? {}),
         },
         subjects: Array.isArray(parsed.subjects) && parsed.subjects.length > 0 ? parsed.subjects : base.subjects,
-        topics: Array.isArray(parsed.topics) && parsed.topics.length > 0 ? parsed.topics : base.topics,
+        topics: cleanTopics,
         departments: Array.isArray(parsed.departments) && parsed.departments.length > 0 ? parsed.departments : base.departments,
         combinations: Array.isArray(parsed.combinations) && parsed.combinations.length > 0 ? parsed.combinations : base.combinations,
-        questions: Array.isArray(parsed.questions) ? parsed.questions : base.questions,
+        questions: cleanQuestions,
         examination: parsed.examination ?? base.examination,
         systemSettings: parsed.systemSettings ?? base.systemSettings,
         guestsByTokenHash: parsed.guestsByTokenHash ?? {},
@@ -473,6 +500,7 @@ export function importQuestionsCsvToStore(params: {
   isDemo: boolean;
   importMode?: CsvImportMode;
   statusOverride?: CsvStatusOverride;
+  rowStatuses?: Record<number, QuestionStatus>;
   actorEmail: string;
   actorRole: AdminRole;
 }):
@@ -505,7 +533,12 @@ export function importQuestionsCsvToStore(params: {
     codeMap[s.code.toUpperCase()] = s.id;
   }
 
-  const parsed = parseQuestionImportCsv(params.csvText, codeMap, statusOverride);
+  const parsed = parseQuestionImportCsv(
+    params.csvText,
+    codeMap,
+    statusOverride,
+    params.rowStatuses,
+  );
   if (parsed.validRows.length === 0) {
     return {
       error: 'No valid question rows found in CSV.',
@@ -534,16 +567,17 @@ export function importQuestionsCsvToStore(params: {
     const subjectId = codeMap[row.subjectCode];
     if (!subjectId) continue;
 
+    const safeTopicName = sanitizeTopicNameForSubject(subjectId, row.topicName);
     let topic = dbState.topics.find(
       (t) =>
         t.subjectId === subjectId &&
-        (t.name.toLowerCase() === row.topicName.toLowerCase() || t.id === row.topicName),
+        (t.name.toLowerCase() === safeTopicName.toLowerCase() || t.id === safeTopicName),
     );
     if (!topic) {
       topic = {
-        id: sanitizeSlugId(`${subjectId}_${row.topicName}`, 'top'),
+        id: sanitizeSlugId(`${subjectId}_${safeTopicName}`, 'top'),
         subjectId,
-        name: row.topicName.slice(0, 140),
+        name: safeTopicName.slice(0, 140),
         isActive: true,
         createdAt: now,
       };
@@ -695,4 +729,79 @@ export function restoreDemoQuestionsInStore(params: {
   });
   persistState();
   return { restoredCount };
+}
+
+export function bulkUpdateQuestionStatusInStore(params: {
+  ids?: string[];
+  applyToAll?: boolean;
+  subjectId?: string;
+  status: QuestionStatus;
+  actorEmail: string;
+  actorRole: AdminRole;
+}): { updatedCount: number; updatedIds: string[]; updatedQuestions: QuestionFull[] } {
+  const scopeSubject = params.subjectId && params.subjectId !== 'all' ? params.subjectId : null;
+  const now = new Date().toISOString();
+  const idSet = new Set(Array.isArray(params.ids) ? params.ids : []);
+  const updatedQuestions: QuestionFull[] = [];
+  const updatedIds: string[] = [];
+
+  for (const q of dbState.questions) {
+    const matches = params.applyToAll
+      ? !scopeSubject || q.subjectId === scopeSubject
+      : idSet.has(q.id);
+    if (matches) {
+      q.status = params.status;
+      q.updatedAt = now;
+      updatedIds.push(q.id);
+      updatedQuestions.push(q);
+    }
+  }
+
+  if (updatedIds.length > 0) {
+    recordAuditLog({
+      actorEmail: params.actorEmail,
+      actorRole: params.actorRole,
+      action: 'BULK_UPDATE_QUESTION_STATUS',
+      targetCollection: 'questions',
+      targetId: scopeSubject ?? (updatedIds.length === 1 ? updatedIds[0] : 'bulk_questions'),
+      summary: `Set ${updatedIds.length} question(s) to ${params.status}${scopeSubject ? ` in ${scopeSubject}` : ''}`,
+    });
+    persistState();
+  }
+
+  return { updatedCount: updatedIds.length, updatedIds, updatedQuestions };
+}
+
+export function deleteTopicFromStore(params: {
+  topicId: string;
+  actorEmail: string;
+  actorRole: AdminRole;
+}): { deleted: boolean; reassignedQuestions: number } {
+  const idx = dbState.topics.findIndex((t) => t.id === params.topicId);
+  if (idx === -1) {
+    return { deleted: false, reassignedQuestions: 0 };
+  }
+  const [removed] = dbState.topics.splice(idx, 1);
+  const fallbackTopic =
+    dbState.topics.find((t) => t.subjectId === removed.subjectId)?.id ??
+    `${removed.subjectId}_general`;
+
+  let reassignedQuestions = 0;
+  for (const q of dbState.questions) {
+    if (q.topicId === removed.id) {
+      q.topicId = fallbackTopic;
+      reassignedQuestions++;
+    }
+  }
+
+  recordAuditLog({
+    actorEmail: params.actorEmail,
+    actorRole: params.actorRole,
+    action: 'DELETE_TOPIC',
+    targetCollection: 'topics',
+    targetId: removed.id,
+    summary: `Deleted topic "${removed.name}" (${removed.subjectId}); reassigned ${reassignedQuestions} question(s)`,
+  });
+  persistState();
+  return { deleted: true, reassignedQuestions };
 }

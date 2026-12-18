@@ -29,13 +29,16 @@ import type {
 import {
   buildQuestionExportCsv,
   generateQuestionImportTemplateCsv,
+  parseQuestionImportCsv,
   serializeCsv,
 } from '../utils/csv.ts';
 import { compressPassportImageFile } from '../utils/imageCompress.ts';
 import {
   adminAddSubjectData,
   adminBulkDeleteQuestionsData,
+  adminBulkUpdateQuestionStatusData,
   adminDeleteQuestionData,
+  adminDeleteTopicData,
   adminImportCsvData,
   adminRestoreDemoQuestionsData,
   adminSaveAdministratorData,
@@ -115,8 +118,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [csvImportDemo, setCsvImportDemo] = useState(false);
   const [csvImportMode, setCsvImportMode] = useState<CsvImportMode>('upsert');
   const [csvStatusOverride, setCsvStatusOverride] = useState<CsvStatusOverride>('csv');
+  const [csvRowStatuses, setCsvRowStatuses] = useState<Record<number, QuestionStatus>>({});
+  const [csvSelectedRows, setCsvSelectedRows] = useState<Set<number>>(new Set());
   const [selectedQuestionIds, setSelectedQuestionIds] = useState<Set<string>>(new Set());
   const [confirmDeleteMode, setConfirmDeleteMode] = useState<'selected' | 'all' | null>(null);
+  const [confirmBulkStatusMode, setConfirmBulkStatusMode] = useState<'publish_all' | 'draft_all' | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [showAllQuestions, setShowAllQuestions] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
@@ -294,6 +300,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     return data.topics.filter((t) => t.subjectId === qSubjectId);
   }, [data, qSubjectId]);
 
+  const subjectCodeToId = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of data?.subjects ?? []) {
+      map[s.code.toUpperCase()] = s.id;
+    }
+    return map;
+  }, [data]);
+
+  const csvPreview = useMemo(() => {
+    if (!csvImportText.trim()) return null;
+    return parseQuestionImportCsv(csvImportText, subjectCodeToId, csvStatusOverride, csvRowStatuses);
+  }, [csvImportText, subjectCodeToId, csvStatusOverride, csvRowStatuses]);
+
   // Handlers
   const handleSaveDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -441,13 +460,90 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     setBusyAction(true);
     try {
       const res = await adminRestoreDemoQuestionsData(idToken);
-      showToast('ok', `Restored ${res.restoredCount} demonstration questions.`);
+      showToast('ok', `Restored ${res.restoredCount} built-in mock sample questions.`);
       await loadAdminOverview(idToken, true);
       onCatalogUpdated();
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Could not restore demo questions.');
+      showToast('err', err instanceof Error ? err.message : 'Could not restore sample questions.');
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleDeleteTopic = async (topicId: string, topicName: string) => {
+    if (!idToken) return;
+    setBusyAction(true);
+    try {
+      await adminDeleteTopicData(idToken, topicId);
+      showToast('ok', `Removed topic "${topicName}".`);
+      await loadAdminOverview(idToken, true);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Could not remove topic.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleBulkStatusUpdate = async (
+    scope: 'selected' | 'all',
+    targetStatus: QuestionStatus,
+  ) => {
+    if (!idToken) return;
+    setBusyAction(true);
+    try {
+      const res =
+        scope === 'selected'
+          ? await adminBulkUpdateQuestionStatusData(idToken, {
+              ids: Array.from(selectedQuestionIds),
+              status: targetStatus,
+            })
+          : await adminBulkUpdateQuestionStatusData(idToken, {
+              applyToAll: true,
+              subjectId: qFilterSubject,
+              status: targetStatus,
+            });
+      setConfirmBulkStatusMode(null);
+      if (scope === 'selected') {
+        setSelectedQuestionIds(new Set());
+      }
+      showToast(
+        'ok',
+        `Updated ${res.updatedCount} question(s) to ${targetStatus.toUpperCase()}.`,
+      );
+      await loadAdminOverview(idToken, true);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Bulk status update failed.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleCsvTextInput = (nextText: string) => {
+    setCsvImportText(nextText);
+    setCsvRowStatuses({});
+    if (!nextText.trim()) {
+      setCsvSelectedRows(new Set());
+      return;
+    }
+    const parsed = parseQuestionImportCsv(nextText, subjectCodeToId, csvStatusOverride);
+    setCsvSelectedRows(new Set(parsed.validRows.map((r) => r.rowNumber)));
+  };
+
+  const applyCsvTickBoxStatus = (targetStatus: QuestionStatus, applyToAll: boolean) => {
+    if (!csvPreview || csvPreview.validRows.length === 0) return;
+    setCsvRowStatuses((prev) => {
+      const next: Record<number, QuestionStatus> = { ...prev };
+      for (const row of csvPreview.validRows) {
+        if (applyToAll || csvSelectedRows.has(row.rowNumber)) {
+          next[row.rowNumber] = targetStatus;
+        }
+      }
+      return next;
+    });
+    if (applyToAll) {
+      setCsvSelectedRows(new Set(csvPreview.validRows.map((r) => r.rowNumber)));
     }
   };
 
@@ -461,8 +557,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
         csvImportDemo,
         csvImportMode,
         csvStatusOverride,
+        Object.keys(csvRowStatuses).length > 0 ? csvRowStatuses : undefined,
       );
       setCsvImportText('');
+      setCsvRowStatuses({});
+      setCsvSelectedRows(new Set());
       const parts: string[] = [];
       if (typeof res.updatedCount === 'number' && res.updatedCount > 0) {
         parts.push(`${res.updatedCount} updated`);
@@ -1054,30 +1153,59 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           </form>
 
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
-            {data.subjects.map((sub) => (
-              <div key={sub.id} className="p-4 flex items-center justify-between gap-4">
-                <div>
-                  <p className="text-sm font-bold text-slate-900">
-                    {sub.name} <span className="font-mono-tabular text-xs text-slate-500">({sub.code})</span>
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {sub.isCompulsory ? 'Compulsory UTME Subject' : 'Elective UTME Subject'}
-                  </p>
+            {data.subjects.map((sub) => {
+              const subTopics = data.topics.filter((t) => t.subjectId === sub.id);
+              return (
+                <div key={sub.id} className="p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">
+                        {sub.name} <span className="font-mono-tabular text-xs text-slate-500">({sub.code})</span>
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {sub.isCompulsory ? 'Compulsory UTME Subject' : 'Elective UTME Subject'} ·{' '}
+                        {subTopics.length} topic(s)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={sub.id === 'eng'}
+                      onClick={() => void handleToggleSubject(sub)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 ${
+                        sub.isActive
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-slate-100 text-slate-600 border border-slate-300'
+                      }`}
+                    >
+                      {sub.isActive ? 'Active' : 'Inactive'}
+                    </button>
+                  </div>
+                  {subTopics.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {subTopics.map((topic) => (
+                        <span
+                          key={topic.id}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700"
+                        >
+                          <span>{topic.name}</span>
+                          {subTopics.length > 1 && (
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              aria-label={`Remove topic ${topic.name}`}
+                              onClick={() => void handleDeleteTopic(topic.id, topic.name)}
+                              className="text-slate-400 hover:text-red-700 cursor-pointer disabled:opacity-50"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  disabled={sub.id === 'eng'}
-                  onClick={() => void handleToggleSubject(sub)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 ${
-                    sub.isActive
-                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                      : 'bg-slate-100 text-slate-600 border border-slate-300'
-                  }`}
-                >
-                  {sub.isActive ? 'Active' : 'Inactive'}
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1092,7 +1220,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-3.5"
             >
               <h2 className="text-base font-bold text-slate-900">
-                {editingQuestionId ? 'Edit Question' : 'Add Original Question'}
+                {editingQuestionId ? 'Edit Question' : 'Mock Question'}
               </h2>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1233,7 +1361,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                   checked={qIsDemo}
                   onChange={(e) => setQIsDemo(e.target.checked)}
                 />
-                Mark as Demonstration Sample Question
+                Mark as Built-in Sample Mock Question
               </label>
 
               <div className="flex gap-2">
@@ -1315,12 +1443,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Bulk Publication Status
+                      Default Status Before Tick Selection
                     </label>
                     <select
                       aria-label="CSV Bulk Publication Status"
                       value={csvStatusOverride}
-                      onChange={(e) => setCsvStatusOverride(e.target.value as CsvStatusOverride)}
+                      onChange={(e) => {
+                        setCsvStatusOverride(e.target.value as CsvStatusOverride);
+                        setCsvRowStatuses({});
+                      }}
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium bg-white text-slate-800"
                     >
                       <option value="csv">Use status column in CSV (default)</option>
@@ -1340,7 +1471,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                     const file = e.target.files?.[0];
                     if (!file) return;
                     const reader = new FileReader();
-                    reader.onload = () => setCsvImportText(String(reader.result || ''));
+                    reader.onload = () => handleCsvTextInput(String(reader.result || ''));
                     reader.readAsText(file);
                   }}
                   className="text-xs text-slate-700"
@@ -1348,10 +1479,115 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                 <textarea
                   rows={4}
                   value={csvImportText}
-                  onChange={(e) => setCsvImportText(e.target.value)}
+                  onChange={(e) => handleCsvTextInput(e.target.value)}
                   placeholder="Paste CSV rows here or choose a .csv file above..."
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono-tabular"
                 />
+
+                {csvPreview && csvPreview.validRows.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
+                    <div className="px-3 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={
+                            csvPreview.validRows.length > 0 &&
+                            csvPreview.validRows.every((r) => csvSelectedRows.has(r.rowNumber))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setCsvSelectedRows(new Set(csvPreview.validRows.map((r) => r.rowNumber)));
+                            } else {
+                              setCsvSelectedRows(new Set());
+                            }
+                          }}
+                        />
+                        Select All CSV Questions ({csvSelectedRows.size}/{csvPreview.validRows.length})
+                      </label>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {csvSelectedRows.size > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => applyCsvTickBoxStatus('published', false)}
+                              className="rounded-md bg-emerald-800 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+                            >
+                              Publish Selected ({csvSelectedRows.size})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyCsvTickBoxStatus('draft', false)}
+                              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Draft Selected ({csvSelectedRows.size})
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => applyCsvTickBoxStatus('published', true)}
+                          className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          Publish All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyCsvTickBoxStatus('draft', true)}
+                          className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                        >
+                          Draft All
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="max-h-48 overflow-y-auto divide-y divide-slate-200 bg-white">
+                      {csvPreview.validRows.slice(0, 150).map((row) => (
+                        <label
+                          key={row.rowNumber}
+                          className="px-3 py-2 flex items-start gap-2.5 text-xs hover:bg-slate-50 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={csvSelectedRows.has(row.rowNumber)}
+                            onChange={(e) => {
+                              setCsvSelectedRows((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(row.rowNumber);
+                                else next.delete(row.rowNumber);
+                                return next;
+                              });
+                            }}
+                            className="mt-0.5 cursor-pointer"
+                          />
+                          <span className="font-mono-tabular text-slate-500 shrink-0">
+                            {row.subjectCode}
+                          </span>
+                          <span className="flex-1 text-slate-800 line-clamp-1">{row.stem}</span>
+                          <span
+                            className={`font-mono-tabular font-semibold uppercase shrink-0 ${
+                              row.status === 'published'
+                                ? 'text-emerald-800'
+                                : row.status === 'draft'
+                                ? 'text-amber-800'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {row.status}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {csvPreview && csvPreview.errors.length > 0 && (
+                  <p className="text-xs text-amber-800">
+                    {csvPreview.errors.length} row(s) have format warnings and will be skipped:{' '}
+                    {csvPreview.errors[0].message}
+                  </p>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <label className="flex items-center gap-2 text-xs text-slate-700">
                     <input
@@ -1418,7 +1654,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                     </select>
                   </div>
 
-                  {/* Admin-Only Bulk Selection & Delete Toolbar */}
+                  {/* Admin-Only Bulk Selection, Publish/Draft & Delete Toolbar */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
                     <div className="flex flex-wrap items-center gap-3">
                       <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
@@ -1438,6 +1674,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                         />
                         Select All ({filteredQuestions.length})
                       </label>
+                      {allFilteredQuestions.length > filteredQuestions.length && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedQuestionIds(new Set(allFilteredQuestions.map((q) => q.id)))
+                          }
+                          className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+                        >
+                          Select all {allFilteredQuestions.length} matching
+                        </button>
+                      )}
                       <span className="text-xs text-slate-500 font-mono-tabular">
                         {selectedQuestionIds.size} selected · {allFilteredQuestions.length} matching
                       </span>
@@ -1445,21 +1692,71 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
 
                     <div className="flex flex-wrap items-center gap-2">
                       {selectedQuestionIds.size > 0 && (
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() => setConfirmDeleteMode('selected')}
-                          className="inline-flex items-center gap-1 rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          Delete Selected ({selectedQuestionIds.size})
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => void handleBulkStatusUpdate('selected', 'published')}
+                            className="inline-flex items-center gap-1 rounded-md bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 cursor-pointer"
+                          >
+                            Publish Selected ({selectedQuestionIds.size})
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => void handleBulkStatusUpdate('selected', 'draft')}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                          >
+                            Draft Selected ({selectedQuestionIds.size})
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => {
+                              setConfirmBulkStatusMode(null);
+                              setConfirmDeleteMode('selected');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Delete Selected ({selectedQuestionIds.size})
+                          </button>
+                        </>
+                      )}
+                      {allFilteredQuestions.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => {
+                              setConfirmDeleteMode(null);
+                              setConfirmBulkStatusMode('publish_all');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                          >
+                            {qFilterSubject === 'all' ? 'Publish All' : 'Publish All in Subject'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => {
+                              setConfirmDeleteMode(null);
+                              setConfirmBulkStatusMode('draft_all');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+                          >
+                            {qFilterSubject === 'all' ? 'Draft All' : 'Draft All in Subject'}
+                          </button>
+                        </>
                       )}
                       {data.questions.length > 0 && (
                         <button
                           type="button"
                           disabled={busyAction}
-                          onClick={() => setConfirmDeleteMode('all')}
+                          onClick={() => {
+                            setConfirmBulkStatusMode(null);
+                            setConfirmDeleteMode('all');
+                          }}
                           className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 disabled:opacity-50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1474,11 +1771,60 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                           className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                          Restore Demo ({data.hiddenSeedCount})
+                          Restore Sample Bank ({data.hiddenSeedCount})
                         </button>
                       )}
                     </div>
                   </div>
+
+                  {confirmBulkStatusMode && (
+                    <div
+                      role="alertdialog"
+                      aria-label="Confirm bulk status update"
+                      className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <p className="text-xs font-medium text-emerald-950">
+                        {confirmBulkStatusMode === 'publish_all'
+                          ? qFilterSubject === 'all'
+                            ? `Publish ALL ${data.questions.length} questions in the bank so they can appear in live student exams?`
+                            : `Publish ALL questions in ${
+                                data.subjects.find((s) => s.id === qFilterSubject)?.name ?? qFilterSubject
+                              }?`
+                          : qFilterSubject === 'all'
+                          ? `Move ALL ${data.questions.length} questions to Draft so students cannot see them?`
+                          : `Move ALL questions in ${
+                              data.subjects.find((s) => s.id === qFilterSubject)?.name ?? qFilterSubject
+                            } to Draft?`}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => setConfirmBulkStatusMode(null)}
+                          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() =>
+                            void handleBulkStatusUpdate(
+                              'all',
+                              confirmBulkStatusMode === 'publish_all' ? 'published' : 'draft',
+                            )
+                          }
+                          className="rounded-md bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 cursor-pointer"
+                        >
+                          {busyAction
+                            ? 'Updating...'
+                            : confirmBulkStatusMode === 'publish_all'
+                            ? 'Confirm Publish All'
+                            : 'Confirm Draft All'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {confirmDeleteMode && (
                     <div
@@ -1520,7 +1866,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                 <div className="divide-y divide-slate-200 max-h-[520px] overflow-y-auto">
                   {filteredQuestions.length === 0 ? (
                     <div className="p-8 text-center text-sm text-slate-500">
-                      No questions match your current filters. Import a CSV or add an original question.
+                      No questions match your current filters. Import a CSV or add a mock question.
                     </div>
                   ) : (
                     filteredQuestions.map((q) => (
@@ -1543,7 +1889,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-xs font-mono-tabular text-slate-500">
                               {q.subjectId.toUpperCase()} · {q.status.toUpperCase()}
-                              {q.isDemo ? ' · DEMO' : ''} · Answer: {q.correctOption}
+                              {q.isDemo ? ' · SAMPLE' : ''} · Answer: {q.correctOption}
                             </span>
                             <div className="flex items-center gap-2">
                               <button
@@ -1897,19 +2243,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                     />
                   </div>
                   <div>
-                    <label
-                      htmlFor="setting-owner-bio"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Owner / About Description (shown on Home page)
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label
+                        htmlFor="setting-owner-bio"
+                        className="block text-xs font-semibold text-slate-700"
+                      >
+                        Owner Dedication / About Note (shown on Home page)
+                      </label>
+                      <span className="text-[11px] text-slate-500 font-mono-tabular">
+                        {ownerBioSetting.length}/400
+                      </span>
+                    </div>
                     <textarea
                       id="setting-owner-bio"
-                      rows={2}
+                      rows={3}
                       maxLength={400}
                       value={ownerBioSetting}
                       onChange={(e) => setOwnerBioSetting(e.target.value)}
-                      placeholder="Describe who operates this portal and its purpose..."
+                      placeholder="Write a personal note to students or describe your mission..."
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
                   </div>
