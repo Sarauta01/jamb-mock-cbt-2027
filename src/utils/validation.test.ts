@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { DEFAULT_SYSTEM_SETTINGS, SEED_QUESTIONS } from '../data/demoSeed.ts';
 import {
   buildContactHref,
+  formatDisplayPhoneNumber,
   isCopyrightHintChapterTopic,
   MOCK_QUESTION_HEADING,
   normalizeSystemSettingsUpdate,
   sanitizeOwnerPhotoUrl,
   sanitizeTopicNameForSubject,
   stripLegacyDemoPrefix,
+  validateDirectMessageInput,
 } from './validation.ts';
 
 test('normalizeSystemSettingsUpdate updates brand, owner info, passport, and disclaimer while preserving defaults', () => {
@@ -152,4 +154,61 @@ test('stripLegacyDemoPrefix removes [Demo] markers and SEED_QUESTIONS use clean 
     false,
     'Seeded questions must not contain [Demo] in stems',
   );
+});
+
+test('formatDisplayPhoneNumber formats Nigerian numbers cleanly for professional display', () => {
+  assert.equal(formatDisplayPhoneNumber('08131916749'), '+234 813 191 6749');
+  assert.equal(formatDisplayPhoneNumber('+2348131916749'), '+234 813 191 6749');
+  assert.equal(formatDisplayPhoneNumber('234 813 191 6749'), '+234 813 191 6749');
+  assert.equal(formatDisplayPhoneNumber('support@naijaprep.ng'), 'support@naijaprep.ng');
+});
+
+test('validateDirectMessageInput validates length bounds and defaults blank name to Anonymous Student', () => {
+  const short = validateDirectMessageInput({ message: 'Hi' });
+  assert.equal(short.valid, false);
+  assert.ok(short.error);
+
+  const long = validateDirectMessageInput({ message: 'a'.repeat(285) });
+  assert.equal(long.valid, false);
+  assert.ok(long.error);
+
+  const anon = validateDirectMessageInput({ senderName: '   ', message: 'Great free mock portal!' });
+  assert.equal(anon.valid, true);
+  assert.equal(anon.cleaned.senderName, 'Anonymous Student');
+  assert.equal(anon.cleaned.senderContact, '');
+  assert.equal(anon.cleaned.message, 'Great free mock portal!');
+
+  const named = validateDirectMessageInput({
+    senderName: '  Isyaku   Ibrahim  ',
+    senderContact: ' 08131916749 ',
+    message: '  Please add more Mathematics questions. ',
+  });
+  assert.equal(named.valid, true);
+  assert.equal(named.cleaned.senderName, 'Isyaku Ibrahim');
+  assert.equal(named.cleaned.senderContact, '08131916749');
+  assert.equal(named.cleaned.message, 'Please add more Mathematics questions.');
+});
+
+test('normalizeSystemSettingsUpdate validates and persists ownerPhotoSize with medium default', () => {
+  const large = normalizeSystemSettingsUpdate(DEFAULT_SYSTEM_SETTINGS, { ownerPhotoSize: 'large' });
+  assert.equal(large.error, undefined);
+  assert.equal(large.settings.ownerPhotoSize, 'large');
+
+  const small = normalizeSystemSettingsUpdate(large.settings, { ownerPhotoSize: 'small' });
+  assert.equal(small.settings.ownerPhotoSize, 'small');
+
+  const invalid = normalizeSystemSettingsUpdate(DEFAULT_SYSTEM_SETTINGS, { ownerPhotoSize: 'giant' });
+  assert.equal(invalid.settings.ownerPhotoSize, 'medium');
+});
+
+test('normalizeSystemSettingsUpdate supports long ownerBio notes up to 2000 characters', () => {
+  const longNote = 'A'.repeat(1200);
+  const res = normalizeSystemSettingsUpdate(DEFAULT_SYSTEM_SETTINGS, { ownerBio: longNote });
+  assert.equal(res.error, undefined);
+  assert.equal(res.settings.ownerBio?.length, 1200);
+
+  const oversized = 'B'.repeat(2500);
+  const clamped = normalizeSystemSettingsUpdate(DEFAULT_SYSTEM_SETTINGS, { ownerBio: oversized });
+  assert.equal(clamped.error, undefined);
+  assert.equal(clamped.settings.ownerBio?.length, 2000);
 });

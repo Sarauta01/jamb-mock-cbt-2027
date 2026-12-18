@@ -266,18 +266,30 @@ service cloud.firestore {
 
     function isValidSystemSettings(data) {
       return data.keys().hasAll(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'disclaimerText', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'ownerPhotoSize', 'disclaimerText', 'updatedAt'])
         && isValidId(data.id)
         && data.platformName is string && data.platformName.size() >= 3 && data.platformName.size() <= 120
         && data.examYear is number && data.examYear >= 2024 && data.examYear <= 2035
         && data.retentionDays is number && data.retentionDays >= 1 && data.retentionDays <= 365
         && data.isPublic is bool
         && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120))
-        && (!('ownerBio' in data) || (data.ownerBio is string && data.ownerBio.size() <= 400))
+        && (!('ownerBio' in data) || (data.ownerBio is string && data.ownerBio.size() <= 2000))
         && (!('contactInfo' in data) || (data.contactInfo is string && data.contactInfo.size() <= 160))
         && (!('ownerPhotoUrl' in data) || (data.ownerPhotoUrl is string && data.ownerPhotoUrl.size() <= 80000))
+        && (!('ownerPhotoSize' in data) || (data.ownerPhotoSize in ['small', 'medium', 'large']))
         && (!('disclaimerText' in data) || (data.disclaimerText is string && data.disclaimerText.size() <= 600))
         && data.updatedAt is timestamp;
+    }
+
+    function isValidDirectMessage(data) {
+      return data.keys().hasAll(['id', 'senderName', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'senderName', 'senderContact', 'message', 'status', 'createdAt'])
+        && isValidId(data.id)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && (!('senderContact' in data) || (data.senderContact is string && data.senderContact.size() <= 120))
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 280
+        && data.status in ['unread', 'read']
+        && data.createdAt is timestamp;
     }
 
     function isValidQuestionBankState(data) {
@@ -494,7 +506,7 @@ service cloud.firestore {
         && incoming().id == settingId && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId) && isSuperAdmin() && isValidSystemSettings(incoming())
         && incoming().id == existing().id && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'examYear', 'retentionDays', 'isPublic', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'disclaimerText', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'examYear', 'retentionDays', 'isPublic', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'ownerPhotoSize', 'disclaimerText', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -507,6 +519,22 @@ service cloud.firestore {
         && incoming().id == existing().id && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['hideAllSeedQuestions', 'hiddenSeedIds', 'isPublic', 'updatedAt']);
       allow delete: if false;
+    }
+
+    match /direct_messages/{messageId} {
+      allow get: if isValidId(messageId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(messageId) && messageId.size() >= 12 && isValidDirectMessage(incoming())
+        && incoming().id == messageId
+        && incoming().status == 'unread'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(messageId) && isAdmin() && isValidDirectMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().senderName == existing().senderName
+        && incoming().message == existing().message
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(messageId) && isAdmin();
     }
   }
 }

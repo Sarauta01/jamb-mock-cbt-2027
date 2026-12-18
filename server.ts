@@ -5,41 +5,65 @@ import http from 'node:http';
 import path from 'node:path';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { extractText } from 'unpdf';
 import { createServer as createViteServer } from 'vite';
 import { createRateLimiter } from './server/rateLimiter.ts';
 import {
+  AiServiceError,
+  generateDraftQuestionsWithGemini,
+} from './server/questionAi.ts';
+import {
+  addDirectMessageInStore,
+  addReferenceChunkToBook,
   BOOTSTRAPPED_OWNER_EMAIL,
   bulkDeleteQuestionsFromStore,
   bulkUpdateQuestionStatusInStore,
   createGuestSessionRecord,
+  createReferenceBookInStore,
+  deleteDirectMessageFromStore,
+  deleteReferenceBookFromStore,
+  deleteReferenceChunkFromBook,
   deleteTopicFromStore,
   finalizeAttemptOnServer,
   generateEntityId,
   getActiveAttemptStatus,
   getDbState,
+  getDuplicatePairsReport,
+  getExposureAnalyticsSummary,
   hashRecoveryCode,
   importQuestionsCsvToStore,
+  listDirectMessagesInStore,
   persistState,
   recordAuditLog,
   restoreDemoQuestionsInStore,
+  saveAiDraftQuestionsToStore,
   signToken,
   startFullUtmeAttempt,
+  updateDirectMessageStatusInStore,
+  updateQuestionWorkflowStatus,
+  updateSubjectInStore,
+  updateTopicInStore,
+  upsertCombinationMetadataInStore,
   verifySignedToken,
 } from './server/store.ts';
 import type {
   AdminAttemptSummary,
   AdminRole,
   AttemptAnswerState,
+  CombinationGuidanceType,
+  CombinationVerificationStatus,
   CsvImportMode,
   Department,
   DepartmentSubjectCombination,
   ExaminationConfig,
   OptionLetter,
+  QuestionDifficulty,
   QuestionFull,
   QuestionStatus,
   Subject,
 } from './src/types/cbt.ts';
 import { validateDepartmentCombination } from './src/utils/examLogic.ts';
+import { formatProfessionalTitleCase, normalizeLookupKey } from './src/utils/textFormat.ts';
 import {
   isValidEntityId,
   normalizeRecoveryCode,
@@ -49,6 +73,7 @@ import {
   sanitizeSlugId,
   stripLegacyDemoPrefix,
   SUBJECT_CODE_PATTERN,
+  validateDirectMessageInput,
   validateQuestionInput,
   validateStudentName,
 } from './src/utils/validation.ts';
@@ -154,12 +179,19 @@ function requireSuperAdmin(
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  const jsonParser2mb = express.json({ limit: '2mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/admin/reference-books/extract-pdf') {
+      return next();
+    }
+    return jsonParser2mb(req, res, next);
+  });
 
   // Rate limiters
   const generalLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 180, keyPrefix: 'gen' });
   const recoveryLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 15, keyPrefix: 'rec' });
   const examStartLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20, keyPrefix: 'start' });
+  const directMessageLimiter = createRateLimiter({ windowMs: 10 * 60_000, maxRequests: 5, keyPrefix: 'msg' });
 
   app.use('/api', generalLimiter);
 
@@ -200,24 +232,52 @@ async function startServer() {
     });
   });
 
+  // Public Direct Message to Platform Admin
+  app.post('/api/messages', directMessageLimiter, (req, res) => {
+    const check = validateDirectMessageInput({
+      senderName: req.body?.senderName,
+      senderContact: req.body?.senderContact,
+      message: req.body?.message,
+    });
+    if (!check.valid) {
+      res.status(400).json({ error: check.error || 'Please enter a valid message.' });
+      return;
+    }
+    const created = addDirectMessageInStore({
+      senderName: check.cleaned.senderName
+        ? formatProfessionalTitleCase(check.cleaned.senderName)
+        : 'Anonymous Student',
+      senderContact: check.cleaned.senderContact,
+      message: check.cleaned.message,
+    });
+    res.status(201).json({ message: created });
+  });
+
   // ------------------------------------------------------------------
   // Guest Student Access & Recovery
   // ------------------------------------------------------------------
   app.post('/api/guest/session', examStartLimiter, (req, res) => {
-    const { studentName, departmentId } = req.body ?? {};
+    const { studentName, departmentId, customDepartmentName, customElectiveSubjectIds } = req.body ?? {};
     const nameCheck = validateStudentName(studentName);
     if (!nameCheck.valid) {
       res.status(400).json({ error: nameCheck.error });
       return;
     }
-    if (!isValidEntityId(departmentId)) {
-      res.status(400).json({ error: 'Please select a valid department or programme.' });
+
+    const hasValidDeptId = typeof departmentId === 'string' && isValidEntityId(departmentId);
+    const hasCustomDept = typeof customDepartmentName === 'string' && customDepartmentName.trim().length >= 2;
+    if (!hasValidDeptId && !hasCustomDept) {
+      res.status(400).json({ error: 'Please select or enter a valid department or programme.' });
       return;
     }
 
     const created = createGuestSessionRecord({
-      studentName: nameCheck.cleaned,
-      departmentId,
+      studentName: formatProfessionalTitleCase(nameCheck.cleaned),
+      departmentId: hasValidDeptId ? departmentId : undefined,
+      customDepartmentName: hasCustomDept ? customDepartmentName : undefined,
+      customElectiveSubjectIds: Array.isArray(customElectiveSubjectIds)
+        ? customElectiveSubjectIds.filter((s: unknown): s is string => typeof s === 'string')
+        : undefined,
     });
     if ('error' in created) {
       res.status(400).json({ error: created.error });
@@ -275,7 +335,7 @@ async function startServer() {
   // Server-Authoritative CBT Examination Engine
   // ------------------------------------------------------------------
   app.post('/api/exam/start', examStartLimiter, (req, res) => {
-    const { guestSessionToken, departmentId, studentName } = req.body ?? {};
+    const { guestSessionToken, departmentId, customDepartmentName, customElectiveSubjectIds, studentName } = req.body ?? {};
     const verified = verifySignedToken<{
       type?: string;
       guestId?: string;
@@ -294,8 +354,17 @@ async function startServer() {
       res.status(400).json({ error: cleanName.error });
       return;
     }
-    const targetDeptId = isValidEntityId(departmentId) ? departmentId : profile?.departmentId;
-    if (!targetDeptId) {
+    const targetDeptId =
+      typeof departmentId === 'string' && isValidEntityId(departmentId)
+        ? departmentId
+        : profile?.departmentId;
+    const effectiveCustomName =
+      typeof customDepartmentName === 'string' && customDepartmentName.trim().length >= 2
+        ? customDepartmentName.trim()
+        : profile?.isCustomDepartment
+          ? profile.departmentName
+          : undefined;
+    if (!targetDeptId && !effectiveCustomName) {
       res.status(400).json({ error: 'Department is required to start the examination.' });
       return;
     }
@@ -303,8 +372,12 @@ async function startServer() {
     const started = startFullUtmeAttempt({
       guestId: verified.guestId,
       recoveryTokenHash: verified.recoveryTokenHash,
-      studentName: cleanName.cleaned,
+      studentName: formatProfessionalTitleCase(cleanName.cleaned),
       departmentId: targetDeptId,
+      customDepartmentName: effectiveCustomName,
+      customElectiveSubjectIds: Array.isArray(customElectiveSubjectIds)
+        ? customElectiveSubjectIds.filter((s: unknown): s is string => typeof s === 'string')
+        : profile?.customElectiveSubjectIds,
     });
 
     if ('error' in started) {
@@ -324,6 +397,7 @@ async function startServer() {
       examinationId: attempt.examinationId,
       examinationTitle: attempt.examinationTitle,
       subjects: attempt.subjects,
+      subjectOrderRotated: Boolean(attempt.subjectOrderRotated),
       startedAtMs: attempt.startedAtMs,
       expiresAtMs: attempt.expiresAtMs,
       serverNowMs: Date.now(),
@@ -372,6 +446,7 @@ async function startServer() {
       examinationId: attempt.examinationId,
       examinationTitle: attempt.examinationTitle,
       subjects: attempt.subjects,
+      subjectOrderRotated: Boolean(attempt.subjectOrderRotated),
       startedAtMs: attempt.startedAtMs,
       expiresAtMs: attempt.expiresAtMs,
       serverNowMs: status.serverNowMs,
@@ -500,6 +575,7 @@ async function startServer() {
       totalQuestions: a.totalQuestions,
       startedAtMs: a.startedAtMs,
       submittedAtMs: a.submittedAtMs,
+      subjectOrderRotated: Boolean(a.subjectOrderRotated),
     }));
     const guestCount = Object.keys(state.guestsByTokenHash).length;
 
@@ -507,11 +583,17 @@ async function startServer() {
       total: state.questions.length,
       published: state.questions.filter((q) => q.status === 'published').length,
       approved: state.questions.filter((q) => q.status === 'approved').length,
+      validation: state.questions.filter((q) => q.status === 'validation').length,
       draft: state.questions.filter((q) => q.status === 'draft').length,
       archived: state.questions.filter((q) => q.status === 'archived').length,
       demo: state.questions.filter((q) => q.isDemo).length,
       custom: state.questions.filter((q) => !q.isDemo).length,
+      aiGenerated: state.questions.filter((q) => q.sourceType === 'ai_generated').length,
     };
+
+    const exposureAnalytics = getExposureAnalyticsSummary();
+    const directMessages = listDirectMessagesInStore();
+    const unreadMessagesCount = directMessages.filter((m) => m.status === 'unread').length;
 
     res.json({
       admin: req.adminUser,
@@ -522,6 +604,9 @@ async function startServer() {
         questionStats,
         activeDepartments: state.departments.filter((d) => d.isActive).length,
         activeSubjects: state.subjects.filter((s) => s.isActive).length,
+        totalSubjects: state.subjects.length,
+        unreadMessagesCount,
+        exposureAnalytics,
       },
       recentResults: allResults.slice(0, 50),
       recentAttempts,
@@ -530,11 +615,51 @@ async function startServer() {
       departments: state.departments,
       combinations: state.combinations,
       questions: state.questions,
+      referenceBooks: state.referenceBooks,
       examination: state.examination,
       systemSettings: state.systemSettings,
       administrators: Object.values(state.administrators),
       auditLogs: state.auditLogs.slice(0, 100),
+      directMessages,
     });
+  });
+
+  // Admin Direct Messages Inbox
+  app.get('/api/admin/messages', requireAdmin, (_req, res) => {
+    const messages = listDirectMessagesInStore();
+    const unreadCount = messages.filter((m) => m.status === 'unread').length;
+    res.json({ messages, unreadCount });
+  });
+
+  app.patch('/api/admin/messages/:id', requireAdmin, (req, res) => {
+    const status = req.body?.status;
+    if (status !== 'read' && status !== 'unread') {
+      res.status(400).json({ error: 'Message status must be "read" or "unread".' });
+      return;
+    }
+    const updated = updateDirectMessageStatusInStore(req.params.id, status);
+    if (!updated) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    res.json({ message: updated });
+  });
+
+  app.delete('/api/admin/messages/:id', requireAdmin, (req, res) => {
+    const deleted = deleteDirectMessageFromStore(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Message not found.' });
+      return;
+    }
+    recordAuditLog({
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+      action: 'DELETE_DIRECT_MESSAGE',
+      targetCollection: 'direct_messages',
+      targetId: req.params.id,
+      summary: `Deleted direct message ${req.params.id}`,
+    });
+    res.json({ deleted: true, id: req.params.id });
   });
 
   // Subjects CRUD
@@ -582,40 +707,42 @@ async function startServer() {
   });
 
   app.put('/api/admin/subjects/:id', requireAdmin, (req, res) => {
-    const state = getDbState();
-    const subject = state.subjects.find((s) => s.id === req.params.id);
-    if (!subject) {
-      res.status(404).json({ error: 'Subject not found.' });
-      return;
-    }
-    const { name, isActive } = req.body ?? {};
-    if (typeof name === 'string' && name.trim().length >= 2 && name.trim().length <= 100) {
-      subject.name = name.trim();
-    }
-    if (typeof isActive === 'boolean') {
-      if (subject.id === 'eng' && !isActive) {
-        res.status(400).json({ error: 'Use of English is compulsory and cannot be deactivated.' });
-        return;
-      }
-      subject.isActive = isActive;
-    }
-    subject.updatedAt = new Date().toISOString();
-    recordAuditLog({
+    const { code, name, isActive, syllabusVerified, syllabusNote } = req.body ?? {};
+    const updated = updateSubjectInStore({
+      subjectId: req.params.id,
+      code: typeof code === 'string' ? code : undefined,
+      name: typeof name === 'string' ? name : undefined,
+      isActive: typeof isActive === 'boolean' ? isActive : undefined,
+      syllabusVerified: typeof syllabusVerified === 'boolean' ? syllabusVerified : undefined,
+      syllabusNote: typeof syllabusNote === 'string' ? syllabusNote : undefined,
       actorEmail: req.adminUser!.email,
       actorRole: req.adminUser!.role,
-      action: 'UPDATE_SUBJECT',
-      targetCollection: 'subjects',
-      targetId: subject.id,
-      summary: `Updated subject ${subject.code} (${subject.name}) active=${subject.isActive}`,
     });
-    persistState();
-    res.json({ subject });
+    if ('error' in updated) {
+      res.status(updated.error === 'Subject not found.' ? 404 : 400).json({ error: updated.error });
+      return;
+    }
+    res.json(updated);
   });
 
   // Departments & IBASS Subject Combinations
   app.post('/api/admin/departments', requireAdmin, (req, res) => {
-    const { name, faculty, ibassReference, subjectIds, notes, isActive } = req.body ?? {};
-    const cleanName = String(name || '').trim();
+    const {
+      name,
+      faculty,
+      ibassReference,
+      subjectIds,
+      notes,
+      isActive,
+      guidanceType,
+      verificationStatus,
+      verificationSource,
+      verificationDate,
+      academicSession,
+      alternativeSubjectIds,
+      optionalCount,
+    } = req.body ?? {};
+    const cleanName = formatProfessionalTitleCase(String(name || '')).trim();
     const cleanFaculty = String(faculty || '').trim();
     const cleanIbass = String(ibassReference || '').trim();
     if (cleanName.length < 2 || cleanName.length > 140) {
@@ -635,8 +762,13 @@ async function startServer() {
 
     const state = getDbState();
     const deptId = sanitizeSlugId(cleanName, 'dept');
-    if (state.departments.some((d) => d.id === deptId)) {
-      res.status(409).json({ error: 'A department with this identifier already exists.' });
+    const lookup = normalizeLookupKey(cleanName);
+    if (
+      state.departments.some(
+        (d) => d.id === deptId || normalizeLookupKey(d.name) === lookup
+      )
+    ) {
+      res.status(409).json({ error: 'A department or programme with this name already exists.' });
       return;
     }
 
@@ -657,6 +789,18 @@ async function startServer() {
       departmentId: deptId,
       compulsorySubjectId: 'eng',
       subjectIds: orderedIds,
+      alternativeSubjectIds: Array.isArray(alternativeSubjectIds)
+        ? alternativeSubjectIds.filter((s: unknown): s is string => typeof s === 'string')
+        : [],
+      optionalCount: typeof optionalCount === 'number' ? Math.max(0, Math.min(3, Math.round(optionalCount))) : 0,
+      guidanceType: guidanceType === 'general' ? 'general' : 'institution_varies',
+      verificationStatus:
+        verificationStatus === 'verified' || verificationStatus === 'varies_by_institution'
+          ? verificationStatus
+          : 'draft',
+      verificationSource: typeof verificationSource === 'string' ? verificationSource.trim().slice(0, 160) : 'JAMB IBASS Brochure Guidance',
+      verificationDate: typeof verificationDate === 'string' ? verificationDate.trim().slice(0, 32) : now.slice(0, 10),
+      academicSession: typeof academicSession === 'string' ? academicSession.trim().slice(0, 32) : '2026/2027',
       notes: typeof notes === 'string' ? notes.trim().slice(0, 400) : '',
       isActive: department.isActive,
       updatedAt: now,
@@ -683,11 +827,31 @@ async function startServer() {
       res.status(404).json({ error: 'Department not found.' });
       return;
     }
-    const { name, faculty, ibassReference, isActive, subjectIds, notes } = req.body ?? {};
+    const {
+      name,
+      faculty,
+      ibassReference,
+      isActive,
+      subjectIds,
+      notes,
+      guidanceType,
+      verificationStatus,
+      verificationSource,
+      verificationDate,
+      academicSession,
+      alternativeSubjectIds,
+      optionalCount,
+    } = req.body ?? {};
     const now = new Date().toISOString();
 
     if (typeof name === 'string' && name.trim().length >= 2 && name.trim().length <= 140) {
-      dept.name = name.trim();
+      const formatted = formatProfessionalTitleCase(name);
+      const lookup = normalizeLookupKey(formatted);
+      if (state.departments.some((d) => d.id !== dept.id && normalizeLookupKey(d.name) === lookup)) {
+        res.status(409).json({ error: 'Another programme with this name already exists.' });
+        return;
+      }
+      dept.name = formatted;
     }
     if (typeof faculty === 'string' && faculty.trim().length >= 2 && faculty.trim().length <= 120) {
       dept.faculty = faculty.trim();
@@ -730,6 +894,17 @@ async function startServer() {
       comb.updatedAt = now;
     }
 
+    const updatedComb = upsertCombinationMetadataInStore({
+      departmentId: dept.id,
+      guidanceType: guidanceType as CombinationGuidanceType | undefined,
+      verificationStatus: verificationStatus as CombinationVerificationStatus | undefined,
+      verificationSource: typeof verificationSource === 'string' ? verificationSource : undefined,
+      verificationDate: typeof verificationDate === 'string' ? verificationDate : undefined,
+      academicSession: typeof academicSession === 'string' ? academicSession : undefined,
+      alternativeSubjectIds: Array.isArray(alternativeSubjectIds) ? alternativeSubjectIds : undefined,
+      optionalCount: typeof optionalCount === 'number' ? optionalCount : undefined,
+    });
+
     recordAuditLog({
       actorEmail: req.adminUser!.email,
       actorRole: req.adminUser!.role,
@@ -739,7 +914,7 @@ async function startServer() {
       summary: `Updated department ${dept.name} (active=${dept.isActive})`,
     });
     persistState();
-    res.json({ department: dept, combination: comb });
+    res.json({ department: dept, combination: updatedComb ?? comb });
   });
 
   // Questions CRUD & CSV Import
@@ -881,6 +1056,7 @@ async function startServer() {
     const rawStatus = String(req.body?.status || '');
     if (
       rawStatus !== 'published' &&
+      rawStatus !== 'validation' &&
       rawStatus !== 'draft' &&
       rawStatus !== 'approved' &&
       rawStatus !== 'archived'
@@ -905,6 +1081,94 @@ async function startServer() {
     res.json(result);
   });
 
+  // Duplicate Detection (flag only — never auto-deletes)
+  app.get('/api/admin/questions/duplicates', requireAdmin, (req, res) => {
+    const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : undefined;
+    const pairs = getDuplicatePairsReport(subjectId);
+    res.json({ pairs, count: pairs.length });
+  });
+
+  // Question Workflow Transition & Validation Checklist
+  app.post('/api/admin/questions/:id/workflow', requireAdmin, (req, res) => {
+    const { nextStatus, validationChecks } = req.body ?? {};
+    const result = updateQuestionWorkflowStatus({
+      questionId: req.params.id,
+      nextStatus: nextStatus as QuestionStatus,
+      validationChecks,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    if ('error' in result) {
+      res.status(result.error === 'Question not found.' ? 404 : 400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  // Topics & Subtopics CRUD
+  app.post('/api/admin/topics', requireAdmin, (req, res) => {
+    const { subjectId, name, subtopics } = req.body ?? {};
+    const state = getDbState();
+    const subject = state.subjects.find((s) => s.id === subjectId);
+    if (!subject) {
+      res.status(400).json({ error: 'Please select a valid subject.' });
+      return;
+    }
+    const cleanName = String(name || '').trim().slice(0, 140);
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Topic name must be at least 2 characters.' });
+      return;
+    }
+    if (
+      state.topics.some(
+        (t) => t.subjectId === subject.id && normalizeLookupKey(t.name) === normalizeLookupKey(cleanName)
+      )
+    ) {
+      res.status(409).json({ error: 'A topic with this name already exists in the selected subject.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const topic = {
+      id: sanitizeSlugId(`${subject.id}_${cleanName}`, 'top'),
+      subjectId: subject.id,
+      name: cleanName,
+      subtopics: Array.isArray(subtopics)
+        ? [...new Set(subtopics.map((s: unknown) => String(s).trim()).filter(Boolean))].slice(0, 40)
+        : [],
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.topics.push(topic);
+    recordAuditLog({
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+      action: 'CREATE_TOPIC',
+      targetCollection: 'topics',
+      targetId: topic.id,
+      summary: `Created topic "${topic.name}" under ${subject.code}`,
+    });
+    persistState();
+    res.json({ topic });
+  });
+
+  app.put('/api/admin/topics/:id', requireAdmin, (req, res) => {
+    const { name, subtopics, isActive } = req.body ?? {};
+    const result = updateTopicInStore({
+      topicId: req.params.id,
+      name: typeof name === 'string' ? name : undefined,
+      subtopics: Array.isArray(subtopics) ? subtopics : undefined,
+      isActive: typeof isActive === 'boolean' ? isActive : undefined,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    if ('error' in result) {
+      res.status(result.error === 'Topic not found.' ? 404 : 400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
   app.delete('/api/admin/topics/:id', requireAdmin, (req, res) => {
     const result = deleteTopicFromStore({
       topicId: req.params.id,
@@ -916,6 +1180,231 @@ async function startServer() {
       return;
     }
     res.json(result);
+  });
+
+  // Reference Books & Text Chunks (fully admin-configured)
+  app.get('/api/admin/reference-books', requireAdmin, (_req, res) => {
+    res.json({ books: getDbState().referenceBooks });
+  });
+
+  app.post('/api/admin/reference-books', requireAdmin, (req, res) => {
+    const { title, author, subjectId, academicSession, notes } = req.body ?? {};
+    const result = createReferenceBookInStore({
+      title,
+      author,
+      subjectId,
+      academicSession,
+      notes,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    if ('error' in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  const MAX_PDF_BYTES = 40 * 1024 * 1024;
+  const MAX_CHUNK_TEXT_BYTES = 500 * 1024;
+
+  app.post(
+    '/api/admin/reference-books/extract-pdf',
+    requireAdmin,
+    express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '42mb' }),
+    async (req, res) => {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buffer.length < 8) {
+        res.status(400).json({ error: 'Uploaded PDF file is empty or corrupted.' });
+        return;
+      }
+      if (buffer.length > MAX_PDF_BYTES) {
+        res.status(413).json({ error: 'PDF file exceeds the 40 MB maximum upload size.' });
+        return;
+      }
+      if (buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        res.status(400).json({ error: 'Uploaded file is not a valid PDF document.' });
+        return;
+      }
+
+      try {
+        const result = await extractText(new Uint8Array(buffer), { mergePages: true });
+        const cleaned = String(result.text || '')
+          .replace(/\r\n/g, '\n')
+          .replace(/[ \t]+\n/g, '\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+
+        if (cleaned.length < 10) {
+          res.status(400).json({
+            error:
+              'No selectable text was found in this PDF. Scanned image-only PDFs cannot be extracted automatically—please upload a text-based PDF or paste text directly.',
+          });
+          return;
+        }
+
+        let finalText = cleaned;
+        let truncated = false;
+        if (Buffer.byteLength(finalText, 'utf8') > MAX_CHUNK_TEXT_BYTES) {
+          truncated = true;
+          let end = Math.min(finalText.length, MAX_CHUNK_TEXT_BYTES);
+          while (end > 0 && Buffer.byteLength(finalText.slice(0, end), 'utf8') > MAX_CHUNK_TEXT_BYTES) {
+            end = Math.floor(end * 0.95);
+          }
+          finalText = finalText.slice(0, end).trimEnd();
+        }
+
+        res.json({
+          text: finalText,
+          totalPages: result.totalPages || 1,
+          truncated,
+        });
+      } catch (err) {
+        console.error('PDF extraction failed:', err instanceof Error ? err.message : String(err));
+        res.status(400).json({
+          error: 'Unable to read text from this PDF. It may be password-protected or corrupted.',
+        });
+      }
+    },
+  );
+
+  app.delete('/api/admin/reference-books/:id', requireAdmin, (req, res) => {
+    const result = deleteReferenceBookFromStore({
+      bookId: req.params.id,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    if ('error' in result) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/reference-books/:id/chunks', requireAdmin, (req, res) => {
+    const { label, chapter, pageRange, content, subjectIdCheck } = req.body ?? {};
+    const result = addReferenceChunkToBook({
+      bookId: req.params.id,
+      label,
+      chapter,
+      pageRange,
+      content,
+      subjectIdCheck,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    if ('error' in result) {
+      res.status(result.error === 'Reference book not found.' ? 404 : 400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.delete('/api/admin/reference-books/:id/chunks/:chunkId', requireAdmin, (req, res) => {
+    const result = deleteReferenceChunkFromBook({
+      bookId: req.params.id,
+      chunkId: req.params.chunkId,
+      actorEmail: req.adminUser!.email,
+      actorRole: req.adminUser!.role,
+    });
+    if ('error' in result) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  // Server-Side Gemini AI Assisted Question Generation (always saves as DRAFT)
+  app.post('/api/admin/ai/generate-questions', requireAdmin, async (req, res) => {
+    const {
+      subjectId,
+      topicId,
+      subtopic,
+      difficulty,
+      count,
+      questionStyle,
+      referenceBookId,
+      referenceChunkId,
+      customGuidance,
+    } = req.body ?? {};
+
+    const state = getDbState();
+    const subject = state.subjects.find((s) => s.id === subjectId);
+    if (!subject) {
+      res.status(400).json({ error: 'Selected subject does not exist.' });
+      return;
+    }
+    const topic = state.topics.find((t) => t.id === topicId && t.subjectId === subject.id);
+    if (!topic) {
+      res.status(400).json({ error: 'Selected topic does not belong to the chosen subject.' });
+      return;
+    }
+
+    let refBook = undefined as (typeof state.referenceBooks)[number] | undefined;
+    let refChunk = undefined as (typeof state.referenceBooks)[number]['chunks'][number] | undefined;
+    if (referenceBookId) {
+      refBook = state.referenceBooks.find((b) => b.id === referenceBookId);
+      if (!refBook) {
+        res.status(404).json({ error: 'Selected reference book was not found.' });
+        return;
+      }
+      if (refBook.subjectId !== subject.id) {
+        res.status(400).json({
+          error: `"${refBook.title}" is strictly linked to ${refBook.subjectId.toUpperCase()} and cannot be attached to ${subject.code}.`,
+        });
+        return;
+      }
+      if (referenceChunkId) {
+        refChunk = refBook.chunks.find((c) => c.id === referenceChunkId);
+      } else if (refBook.chunks.length > 0) {
+        refChunk = refBook.chunks[0];
+      }
+    }
+
+    const safeDifficulty: QuestionDifficulty =
+      difficulty === 'easy' || difficulty === 'hard' ? difficulty : 'medium';
+    const safeCount = Math.min(Math.max(Number(count) || 3, 1), 10);
+
+    try {
+      const drafts = await generateDraftQuestionsWithGemini({
+        subjectCode: subject.code,
+        subjectName: subject.name,
+        topicName: topic.name,
+        subtopic: typeof subtopic === 'string' ? subtopic.trim().slice(0, 100) : undefined,
+        difficulty: safeDifficulty,
+        count: safeCount,
+        questionStyle,
+        referenceBookTitle: refBook?.title,
+        referenceBookAuthor: refBook?.author,
+        referenceChunkLabel: refChunk?.label,
+        referenceExcerpt: refChunk?.content,
+        customGuidance: typeof customGuidance === 'string' ? customGuidance : undefined,
+      });
+
+      const stored = saveAiDraftQuestionsToStore({
+        subjectId: subject.id,
+        topicId: topic.id,
+        sourceBookId: refBook?.id,
+        sourceBookTitle: refBook?.title,
+        drafts,
+        actorEmail: req.adminUser!.email,
+        actorRole: req.adminUser!.role,
+      });
+
+      res.json({
+        generatedCount: stored.saved.length,
+        questions: stored.saved,
+        duplicateWarnings: stored.duplicateWarnings,
+        usedReferenceChunk: Boolean(refChunk),
+      });
+    } catch (err) {
+      if (err instanceof AiServiceError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Unexpected AI generation error.';
+      res.status(502).json({ error: msg });
+    }
   });
 
   app.post('/api/admin/questions/restore-demo', requireAdmin, (req, res) => {

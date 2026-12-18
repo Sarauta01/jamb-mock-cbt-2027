@@ -23,7 +23,7 @@ test('guest session generates unique recovery code and verified 4-subject combin
   assert.ok(!('error' in session));
   assert.match(session.recoveryCode, /^JMB-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
   assert.equal(session.subjects.length, 4);
-  assert.equal(session.subjects[0].id, 'eng');
+  assert.ok(session.subjects.some((s) => s.id === 'eng'), 'Use of English must be present');
   assert.equal(hashRecoveryCode(session.recoveryCode), session.recoveryTokenHash);
 });
 
@@ -49,6 +49,9 @@ test('startFullUtmeAttempt creates 180 questions without leaking correctOption o
     const { attempt } = started;
     assert.equal(attempt.totalQuestions, 180);
     assert.equal(attempt.durationMinutes, 120);
+    assert.equal(attempt.subjects.length, 4);
+    assert.ok(attempt.subjects.some((s) => s.id === 'eng'));
+    assert.equal(attempt.subjectOrderRotated, true);
     for (const q of attempt.questions) {
       assert.equal('correctOption' in q, false, 'correctOption must never be sent before submission');
       assert.equal('explanation' in q, false, 'explanation must never be sent before submission');
@@ -87,7 +90,7 @@ test('server-side expiration auto-finalizes attempt when clock passes expiresAtM
   assert.ok(profile.resultIds.includes(status.result.id));
 });
 
-test('manual submission scores answered, wrong, and unanswered questions accurately', () => {
+test('manual submission scores answered, wrong, and unanswered questions accurately even with shuffled options', () => {
   const state = getDbState();
   const originalQuestions = state.questions;
   state.questions = structuredClone(SEED_QUESTIONS);
@@ -109,18 +112,22 @@ test('manual submission scores answered, wrong, and unanswered questions accurat
     const { attempt } = started;
     const q0 = attempt.questions[0];
     const q1 = attempt.questions[1];
-    const key0 = state.questions.find((q) => q.id === q0.id)!;
-    const key1 = state.questions.find((q) => q.id === q1.id)!;
+    const orig0 = state.questions.find((q) => q.id === q0.id)!;
+    const orig1 = state.questions.find((q) => q.id === q1.id)!;
+    const origCorrectText0 = orig0[`option${orig0.correctOption}` as const];
+    const origCorrectText1 = orig1[`option${orig1.correctOption}` as const];
+    const correctDisplay0 = (['A', 'B', 'C', 'D'] as const).find((l) => q0[`option${l}` as const] === origCorrectText0)!;
+    const wrongDisplay1 = (['A', 'B', 'C', 'D'] as const).find((l) => q1[`option${l}` as const] !== origCorrectText1)!;
 
     attempt.answers[q0.id] = {
       questionId: q0.id,
-      selectedOption: key0.correctOption,
+      selectedOption: correctDisplay0,
       isFlagged: false,
       updatedAtMs: Date.now(),
     };
     attempt.answers[q1.id] = {
       questionId: q1.id,
-      selectedOption: key1.correctOption === 'A' ? 'B' : 'A',
+      selectedOption: wrongDisplay1,
       isFlagged: true,
       updatedAtMs: Date.now(),
     };
@@ -140,6 +147,7 @@ test('manual submission scores answered, wrong, and unanswered questions accurat
 test('CSV import supports upsert in-place update, replace_subjects, and replace_all, plus bulk delete & restore', () => {
   const state = getDbState();
   const originalQuestions = structuredClone(state.questions);
+  const originalTopics = structuredClone(state.topics);
   const originalAuditLogs = structuredClone(state.auditLogs);
 
   try {
@@ -169,6 +177,11 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
     assert.equal(firstImport.insertedCount, 2);
     assert.equal(firstImport.updatedCount, 0);
     assert.equal(state.questions.length, 2);
+    assert.equal(
+      state.topics.filter((t) => t.id === 'top_eng_lexis').length,
+      1,
+      'Importing ENG,Lexis must reuse existing top_eng_lexis without creating a duplicate topic ID',
+    );
 
     // 3. Re-import matching question_id -> updates in place without duplicating
     const updateCsv = [
@@ -274,6 +287,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
     assert.ok(state.questions.some((q) => q.subjectId === 'mth' && q.status === 'published'));
   } finally {
     state.questions = originalQuestions;
+    state.topics = originalTopics;
     state.auditLogs = originalAuditLogs;
     persistState();
   }

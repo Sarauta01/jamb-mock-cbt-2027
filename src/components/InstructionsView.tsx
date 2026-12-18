@@ -117,7 +117,8 @@ export const InstructionsView: React.FC<InstructionsViewProps> = ({
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {session.subjects.map((sub, idx) => {
-              const qCount = sub.isCompulsory
+              const isEnglish = sub.isCompulsory || sub.id === 'eng';
+              const qCount = isEnglish
                 ? examination.englishQuestionCount
                 : examination.otherSubjectQuestionCount;
               return (
@@ -127,7 +128,7 @@ export const InstructionsView: React.FC<InstructionsViewProps> = ({
                 >
                   <div>
                     <p className="text-xs text-slate-500">
-                      Subject {idx + 1} {sub.isCompulsory ? '· Compulsory' : ''}
+                      Subject {idx + 1} {isEnglish ? '· Compulsory' : ''}
                     </p>
                     <p className="text-sm font-bold text-slate-900">{sub.name}</p>
                   </div>
@@ -138,6 +139,10 @@ export const InstructionsView: React.FC<InstructionsViewProps> = ({
               );
             })}
           </div>
+          <p className="text-xs text-slate-600">
+            Subject order rotates randomly between positions 1 and 4 for each independent examination
+            session. Use of English remains compulsory regardless of its tab position.
+          </p>
         </div>
 
         {/* Rules */}

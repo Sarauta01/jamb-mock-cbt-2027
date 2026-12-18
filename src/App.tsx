@@ -143,7 +143,9 @@ export default function App() {
 
   const handleCreateGuestSession = async (params: {
     studentName: string;
-    departmentId: string;
+    departmentId?: string;
+    customDepartmentName?: string;
+    customElectiveSubjectIds?: string[];
   }) => {
     const session = await createGuestSessionData(params);
     setGuestSession(session);
@@ -292,9 +294,10 @@ export default function App() {
                       href={link.href}
                       target="_blank"
                       rel="noopener noreferrer"
+                      aria-label={link.isWhatsApp ? 'Chat on WhatsApp' : `Contact (${rawContact})`}
                       className="text-emerald-800 hover:text-emerald-950 font-medium underline decoration-emerald-700/40 underline-offset-2"
                     >
-                      {link.isWhatsApp ? `WhatsApp: ${rawContact}` : rawContact}
+                      {link.isWhatsApp ? 'Chat on WhatsApp' : rawContact}
                     </a>
                   ) : (
                     rawContact

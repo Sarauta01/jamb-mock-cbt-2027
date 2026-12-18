@@ -4,84 +4,244 @@ import type {
   ExaminationConfig,
   OptionLetter,
   QuestionFull,
+  ReferenceBook,
   Subject,
   SystemSettings,
   Topic,
 } from '../types/cbt.ts';
 
 const SEED_ISO = '2026-12-01T00:00:00.000Z';
+const VERIFIED_DATE = '2026-12-01';
+const ACADEMIC_SESSION = '2026/2027';
 
 export const SEED_SUBJECTS: Subject[] = [
-  { id: 'eng', code: 'ENG', name: 'Use of English', isCompulsory: true, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'mth', code: 'MTH', name: 'Mathematics', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'phy', code: 'PHY', name: 'Physics', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'chm', code: 'CHM', name: 'Chemistry', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'bio', code: 'BIO', name: 'Biology', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'eco', code: 'ECO', name: 'Economics', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'gov', code: 'GOV', name: 'Government', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'lit', code: 'LIT', name: 'Literature in English', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'crs', code: 'CRS', name: 'Christian Religious Studies', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'com', code: 'COM', name: 'Commerce', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'acc', code: 'ACC', name: 'Principles of Accounts', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'agr', code: 'AGR', name: 'Agricultural Science', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'geo', code: 'GEO', name: 'Geography', isCompulsory: false, isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  // 13 Existing Active Subjects with Published Practice Banks
+  { id: 'eng', code: 'ENG', name: 'Use of English', isCompulsory: true, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Compulsory for all UTME candidates across every programme.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'mth', code: 'MTH', name: 'Mathematics', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Mathematics syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'phy', code: 'PHY', name: 'Physics', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Physics syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'chm', code: 'CHM', name: 'Chemistry', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Chemistry syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'bio', code: 'BIO', name: 'Biology', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Biology syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'eco', code: 'ECO', name: 'Economics', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Economics syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'gov', code: 'GOV', name: 'Government', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Government syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'lit', code: 'LIT', name: 'Literature in English', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Literature in English syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'crs', code: 'CRS', name: 'Christian Religious Studies', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Christian Religious Studies syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'com', code: 'COM', name: 'Commerce', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Commerce syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'acc', code: 'ACC', name: 'Principles of Accounts', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Principles of Accounts syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'agr', code: 'AGR', name: 'Agricultural Science', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Agricultural Science syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'geo', code: 'GEO', name: 'Geography', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Geography syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  // 12 Additional Official JAMB UTME Catalogue Entries (Inactive until verified & populated with 40+ questions)
+  { id: 'arb', code: 'ARB', name: 'Arabic', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'art', code: 'ART', name: 'Art', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'cmp', code: 'CMP', name: 'Computer Studies', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until verified question bank reaches 40 published questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'fre', code: 'FRE', name: 'French', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'hau', code: 'HAU', name: 'Hausa', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'his', code: 'HIS', name: 'History', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'hec', code: 'HEC', name: 'Home Economics', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'igb', code: 'IGB', name: 'Igbo', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'irs', code: 'IRS', name: 'Islamic Studies', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'mus', code: 'MUS', name: 'Music', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'phe', code: 'PHE', name: 'Physical and Health Education', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'yor', code: 'YOR', name: 'Yoruba', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
 ];
 
 export const SEED_TOPICS: Topic[] = [
-  { id: 'top_eng_lexis', subjectId: 'eng', name: 'Lexis and Structure', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_eng_concord', subjectId: 'eng', name: 'Grammar and Concord', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_eng_oral', subjectId: 'eng', name: 'Oral Forms and Stress', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_eng_comp', subjectId: 'eng', name: 'Comprehension and Passage Analysis', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_mth_alg', subjectId: 'mth', name: 'Algebra and Equations', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_mth_geom', subjectId: 'mth', name: 'Geometry and Calculus', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_phy_mech', subjectId: 'phy', name: 'Mechanics and Waves', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_phy_elec', subjectId: 'phy', name: 'Electricity and Optics', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_chm_phys', subjectId: 'chm', name: 'Physical Chemistry', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_chm_org', subjectId: 'chm', name: 'Inorganic and Organic Chemistry', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_bio_cell', subjectId: 'bio', name: 'Cell Biology and Genetics', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_bio_ecol', subjectId: 'bio', name: 'Ecology and Physiology', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_eco_micro', subjectId: 'eco', name: 'Microeconomics and Elasticity', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_gov_const', subjectId: 'gov', name: 'Constitutionalism and Federalism', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_lit_dev', subjectId: 'lit', name: 'Literary Appreciation and Genres', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_crs_text', subjectId: 'crs', name: 'Biblical Themes and Leadership', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_com_trade', subjectId: 'com', name: 'Trade and Business Organization', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_acc_ledger', subjectId: 'acc', name: 'Financial Accounting Principles', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_agr_soil', subjectId: 'agr', name: 'Soil Science and Crop Production', isActive: true, createdAt: SEED_ISO },
-  { id: 'top_geo_phys', subjectId: 'geo', name: 'Physical and Human Geography', isActive: true, createdAt: SEED_ISO },
+  { id: 'top_eng_lexis', subjectId: 'eng', name: 'Lexis and Structure', subtopics: ['Synonyms', 'Antonyms', 'Idiomatic Expressions', 'Sentence Completion'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_eng_concord', subjectId: 'eng', name: 'Grammar and Concord', subtopics: ['Subject-Verb Agreement', 'Tenses & Conditionals', 'Prepositions', 'Question Tags'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_eng_oral', subjectId: 'eng', name: 'Oral Forms and Stress', subtopics: ['Vowel Sounds', 'Consonant Sounds', 'Word Stress', 'Emphatic Stress'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_eng_comp', subjectId: 'eng', name: 'Comprehension and Passage Analysis', subtopics: ['Main Ideas', 'Inference', 'Tone & Attitude', 'Vocabulary in Context'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_mth_alg', subjectId: 'mth', name: 'Algebra and Equations', subtopics: ['Linear Equations', 'Quadratics', 'Indices & Logarithms', 'Progressions'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_mth_geom', subjectId: 'mth', name: 'Geometry and Calculus', subtopics: ['Coordinate Geometry', 'Trigonometry', 'Differentiation', 'Integration'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_phy_mech', subjectId: 'phy', name: 'Mechanics and Waves', subtopics: ['Kinematics', 'Newtonian Dynamics', 'Work & Energy', 'Wave Motion'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_phy_elec', subjectId: 'phy', name: 'Electricity and Optics', subtopics: ['Current Electricity', 'Magnetism', 'Reflection & Refraction', 'Modern Physics'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_chm_phys', subjectId: 'chm', name: 'Physical Chemistry', subtopics: ['Stoichiometry', 'Gas Laws', 'Acids & Bases', 'Electrochemistry'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_chm_org', subjectId: 'chm', name: 'Inorganic and Organic Chemistry', subtopics: ['Periodic Table', 'Chemical Bonding', 'Hydrocarbons', 'Functional Groups'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_bio_cell', subjectId: 'bio', name: 'Cell Biology and Genetics', subtopics: ['Cell Structure', 'Cell Division', 'Mendelian Genetics', 'Evolution'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_bio_ecol', subjectId: 'bio', name: 'Ecology and Physiology', subtopics: ['Ecosystems', 'Nutrition', 'Transport Systems', 'Coordination'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_eco_micro', subjectId: 'eco', name: 'Microeconomics and Elasticity', subtopics: ['Demand & Supply', 'Elasticity', 'Market Structures', 'National Income'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_gov_const', subjectId: 'gov', name: 'Constitutionalism and Federalism', subtopics: ['Organs of Government', 'Nigerian Federalism', 'Political Parties', 'Foreign Policy'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_lit_dev', subjectId: 'lit', name: 'Literary Appreciation and Genres', subtopics: ['Prose', 'Drama', 'Poetry', 'Figures of Speech'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_crs_text', subjectId: 'crs', name: 'Biblical Themes and Leadership', subtopics: ['Old Testament Covenant', 'Gospels', 'Epistles', 'Christian Ethics'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_com_trade', subjectId: 'com', name: 'Trade and Business Organization', subtopics: ['Home & Foreign Trade', 'Business Units', 'Banking & Insurance', 'Marketing'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_acc_ledger', subjectId: 'acc', name: 'Financial Accounting Principles', subtopics: ['Double Entry', 'Trial Balance', 'Final Accounts', 'Control Accounts'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_agr_soil', subjectId: 'agr', name: 'Soil Science and Crop Production', subtopics: ['Soil Formation', 'Crop Husbandry', 'Animal Science', 'Agricultural Economics'], isActive: true, createdAt: SEED_ISO },
+  { id: 'top_geo_phys', subjectId: 'geo', name: 'Physical and Human Geography', subtopics: ['Map Reading', 'Landforms', 'Climatology', 'Population & Settlement'], isActive: true, createdAt: SEED_ISO },
 ];
 
 export const SEED_DEPARTMENTS: Department[] = [
-  { id: 'dept_medicine', name: 'Medicine and Surgery', faculty: 'Clinical Sciences', ibassReference: 'JAMB IBASS: English, Biology, Chemistry, Physics', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_nursing', name: 'Nursing Science', faculty: 'Allied Health Sciences', ibassReference: 'JAMB IBASS: English, Biology, Chemistry, Physics', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_pharmacy', name: 'Pharmacy', faculty: 'Pharmaceutical Sciences', ibassReference: 'JAMB IBASS: English, Biology, Chemistry, Physics', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_computer_science', name: 'Computer Science', faculty: 'Physical Sciences / Computing', ibassReference: 'JAMB IBASS: English, Mathematics, Physics, Chemistry', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_elect_eng', name: 'Electrical & Electronics Engineering', faculty: 'Engineering', ibassReference: 'JAMB IBASS: English, Mathematics, Physics, Chemistry', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_civil_eng', name: 'Civil Engineering', faculty: 'Engineering', ibassReference: 'JAMB IBASS: English, Mathematics, Physics, Chemistry', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_law', name: 'Law (LL.B)', faculty: 'Law', ibassReference: 'JAMB IBASS: English, Literature in English, Government, CRS', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_mass_comm', name: 'Mass Communication', faculty: 'Arts & Communication', ibassReference: 'JAMB IBASS: English, Literature in English, Government, CRS', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_economics', name: 'Economics', faculty: 'Social Sciences', ibassReference: 'JAMB IBASS: English, Mathematics, Economics, Government', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_accounting', name: 'Accounting', faculty: 'Management Sciences', ibassReference: 'JAMB IBASS: English, Mathematics, Economics, Principles of Accounts', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_bus_admin', name: 'Business Administration', faculty: 'Management Sciences', ibassReference: 'JAMB IBASS: English, Mathematics, Economics, Commerce', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_pol_sci', name: 'Political Science', faculty: 'Social Sciences', ibassReference: 'JAMB IBASS: English, Government, Economics, Literature in English', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_agriculture', name: 'Agricultural Science', faculty: 'Agriculture', ibassReference: 'JAMB IBASS: English, Biology, Chemistry, Agricultural Science', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'dept_geography', name: 'Geography & Environmental Management', faculty: 'Environmental Sciences', ibassReference: 'JAMB IBASS: English, Geography, Economics, Mathematics', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  // Medical and Health Sciences
+  { id: 'dept_medicine', name: 'Medicine and Surgery', faculty: 'Medical and Health Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_nursing', name: 'Nursing Science', faculty: 'Medical and Health Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_pharmacy', name: 'Pharmacy', faculty: 'Medical and Health Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_mls', name: 'Medical Laboratory Science', faculty: 'Medical and Health Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_him', name: 'Health Information Management', faculty: 'Medical and Health Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_radiography', name: 'Radiography', faculty: 'Medical and Health Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_physiotherapy', name: 'Physiotherapy', faculty: 'Medical and Health Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_dentistry', name: 'Dentistry (BDS)', faculty: 'Medical and Health Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_public_health', name: 'Public Health', faculty: 'Medical and Health Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Engineering and Technology
+  { id: 'dept_elect_eng', name: 'Electrical & Electronics Engineering', faculty: 'Engineering and Technology', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_civil_eng', name: 'Civil Engineering', faculty: 'Engineering and Technology', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_mech_eng', name: 'Mechanical Engineering', faculty: 'Engineering and Technology', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_chem_eng', name: 'Chemical Engineering', faculty: 'Engineering and Technology', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_comp_eng', name: 'Computer Engineering', faculty: 'Engineering and Technology', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_pet_eng', name: 'Petroleum Engineering', faculty: 'Engineering and Technology', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_agric_eng', name: 'Agricultural Engineering', faculty: 'Engineering and Technology', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Computing and Information Technology
+  { id: 'dept_computer_science', name: 'Computer Science', faculty: 'Computing and Information Technology', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_software_eng', name: 'Software Engineering', faculty: 'Computing and Information Technology', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_cyber_sec', name: 'Cyber Security', faculty: 'Computing and Information Technology', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_info_tech', name: 'Information Technology', faculty: 'Computing and Information Technology', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_data_science', name: 'Data Science', faculty: 'Computing and Information Technology', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Natural and Applied Sciences
+  { id: 'dept_microbiology', name: 'Microbiology', faculty: 'Natural and Applied Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_biochemistry', name: 'Biochemistry', faculty: 'Natural and Applied Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_mathematics', name: 'Mathematics', faculty: 'Natural and Applied Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_physics', name: 'Physics', faculty: 'Natural and Applied Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_chemistry', name: 'Chemistry', faculty: 'Natural and Applied Sciences', ibassReference: 'General practice combination — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_statistics', name: 'Statistics', faculty: 'Natural and Applied Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Agriculture
+  { id: 'dept_agriculture', name: 'Agricultural Science', faculty: 'Agriculture', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_animal_sci', name: 'Animal Science', faculty: 'Agriculture', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_food_sci', name: 'Food Science and Technology', faculty: 'Agriculture', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Education
+  { id: 'dept_edu_bio', name: 'Education and Biology', faculty: 'Education', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_edu_eng', name: 'Education and English Language', faculty: 'Education', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_edu_math', name: 'Education and Mathematics', faculty: 'Education', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_edu_eco', name: 'Education and Economics', faculty: 'Education', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Arts and Humanities
+  { id: 'dept_english_lit', name: 'English and Literary Studies', faculty: 'Arts and Humanities', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_crs_studies', name: 'Christian Religious Studies', faculty: 'Arts and Humanities', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Law
+  { id: 'dept_law', name: 'Law (LL.B)', faculty: 'Law', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Social Sciences
+  { id: 'dept_economics', name: 'Economics', faculty: 'Social Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_pol_sci', name: 'Political Science', faculty: 'Social Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_sociology', name: 'Sociology', faculty: 'Social Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_intl_rel', name: 'International Relations', faculty: 'Social Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Management Sciences
+  { id: 'dept_accounting', name: 'Accounting', faculty: 'Management Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_bus_admin', name: 'Business Administration', faculty: 'Management Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_banking_fin', name: 'Banking and Finance', faculty: 'Management Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Environmental Sciences
+  { id: 'dept_geography', name: 'Geography & Environmental Management', faculty: 'Environmental Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_architecture', name: 'Architecture', faculty: 'Environmental Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_urban_plan', name: 'Urban and Regional Planning', faculty: 'Environmental Sciences', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+
+  // Communication and Media Studies
+  { id: 'dept_mass_comm', name: 'Mass Communication', faculty: 'Communication and Media Studies', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'dept_journalism', name: 'Journalism and Media Studies', faculty: 'Communication and Media Studies', ibassReference: 'Elective options may differ by institution — confirm official requirements before registration.', isActive: true, createdAt: SEED_ISO, updatedAt: SEED_ISO },
 ];
 
+function makeComb(
+  id: string,
+  departmentId: string,
+  subjectIds: string[],
+  guidanceType: 'general' | 'institution_varies',
+  notes: string,
+  alternativeSubjectIds: string[] = [],
+  optionalCount = 0
+): DepartmentSubjectCombination {
+  return {
+    id,
+    departmentId,
+    compulsorySubjectId: 'eng',
+    subjectIds,
+    alternativeSubjectIds,
+    optionalCount,
+    guidanceType,
+    verificationStatus: guidanceType === 'general' ? 'verified' : 'varies_by_institution',
+    verificationSource: 'General Practice Guidance',
+    verificationDate: VERIFIED_DATE,
+    academicSession: ACADEMIC_SESSION,
+    notes,
+    isActive: true,
+    updatedAt: SEED_ISO,
+  };
+}
+
 export const SEED_COMBINATIONS: DepartmentSubjectCombination[] = [
-  { id: 'comb_medicine', departmentId: 'dept_medicine', compulsorySubjectId: 'eng', subjectIds: ['eng', 'bio', 'chm', 'phy'], notes: 'Use of English is compulsory alongside Biology, Chemistry, and Physics.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_nursing', departmentId: 'dept_nursing', compulsorySubjectId: 'eng', subjectIds: ['eng', 'bio', 'chm', 'phy'], notes: 'Use of English is compulsory alongside Biology, Chemistry, and Physics.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_pharmacy', departmentId: 'dept_pharmacy', compulsorySubjectId: 'eng', subjectIds: ['eng', 'bio', 'chm', 'phy'], notes: 'Use of English is compulsory alongside Biology, Chemistry, and Physics.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_computer_science', departmentId: 'dept_computer_science', compulsorySubjectId: 'eng', subjectIds: ['eng', 'mth', 'phy', 'chm'], notes: 'Use of English is compulsory alongside Mathematics, Physics, and Chemistry.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_elect_eng', departmentId: 'dept_elect_eng', compulsorySubjectId: 'eng', subjectIds: ['eng', 'mth', 'phy', 'chm'], notes: 'Use of English is compulsory alongside Mathematics, Physics, and Chemistry.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_civil_eng', departmentId: 'dept_civil_eng', compulsorySubjectId: 'eng', subjectIds: ['eng', 'mth', 'phy', 'chm'], notes: 'Use of English is compulsory alongside Mathematics, Physics, and Chemistry.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_law', departmentId: 'dept_law', compulsorySubjectId: 'eng', subjectIds: ['eng', 'lit', 'gov', 'crs'], notes: 'Use of English is compulsory alongside Literature in English, Government, and CRS.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_mass_comm', departmentId: 'dept_mass_comm', compulsorySubjectId: 'eng', subjectIds: ['eng', 'lit', 'gov', 'crs'], notes: 'Use of English is compulsory alongside Literature in English, Government, and CRS.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_economics', departmentId: 'dept_economics', compulsorySubjectId: 'eng', subjectIds: ['eng', 'mth', 'eco', 'gov'], notes: 'Use of English is compulsory alongside Mathematics, Economics, and Government.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_accounting', departmentId: 'dept_accounting', compulsorySubjectId: 'eng', subjectIds: ['eng', 'mth', 'eco', 'acc'], notes: 'Use of English is compulsory alongside Mathematics, Economics, and Principles of Accounts.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_bus_admin', departmentId: 'dept_bus_admin', compulsorySubjectId: 'eng', subjectIds: ['eng', 'mth', 'eco', 'com'], notes: 'Use of English is compulsory alongside Mathematics, Economics, and Commerce.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_pol_sci', departmentId: 'dept_pol_sci', compulsorySubjectId: 'eng', subjectIds: ['eng', 'gov', 'eco', 'lit'], notes: 'Use of English is compulsory alongside Government, Economics, and Literature in English.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_agriculture', departmentId: 'dept_agriculture', compulsorySubjectId: 'eng', subjectIds: ['eng', 'bio', 'chm', 'agr'], notes: 'Use of English is compulsory alongside Biology, Chemistry, and Agricultural Science.', isActive: true, updatedAt: SEED_ISO },
-  { id: 'comb_geography', departmentId: 'dept_geography', compulsorySubjectId: 'eng', subjectIds: ['eng', 'geo', 'eco', 'mth'], notes: 'Use of English is compulsory alongside Geography, Economics, and Mathematics.', isActive: true, updatedAt: SEED_ISO },
+  // Medical & Health Sciences
+  makeComb('comb_medicine', 'dept_medicine', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_nursing', 'dept_nursing', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_pharmacy', 'dept_pharmacy', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_mls', 'dept_mls', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_him', 'dept_him', ['eng', 'bio', 'chm', 'phy'], 'institution_varies', 'Some institutions accept Mathematics in place of Physics for Health Information Management. Confirm official requirements before registration.', ['mth'], 1),
+  makeComb('comb_radiography', 'dept_radiography', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_physiotherapy', 'dept_physiotherapy', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_dentistry', 'dept_dentistry', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_public_health', 'dept_public_health', ['eng', 'bio', 'chm', 'phy'], 'institution_varies', 'Some institutions accept Mathematics in place of Physics. Confirm official requirements before registration.', ['mth'], 1),
+
+  // Engineering & Technology
+  makeComb('comb_elect_eng', 'dept_elect_eng', ['eng', 'mth', 'phy', 'chm'], 'general', 'Consistent general combination: Use of English, Mathematics, Physics, and Chemistry.'),
+  makeComb('comb_civil_eng', 'dept_civil_eng', ['eng', 'mth', 'phy', 'chm'], 'general', 'Consistent general combination: Use of English, Mathematics, Physics, and Chemistry.'),
+  makeComb('comb_mech_eng', 'dept_mech_eng', ['eng', 'mth', 'phy', 'chm'], 'general', 'Consistent general combination: Use of English, Mathematics, Physics, and Chemistry.'),
+  makeComb('comb_chem_eng', 'dept_chem_eng', ['eng', 'mth', 'phy', 'chm'], 'general', 'Consistent general combination: Use of English, Mathematics, Physics, and Chemistry.'),
+  makeComb('comb_comp_eng', 'dept_comp_eng', ['eng', 'mth', 'phy', 'chm'], 'general', 'Consistent general combination: Use of English, Mathematics, Physics, and Chemistry.'),
+  makeComb('comb_pet_eng', 'dept_pet_eng', ['eng', 'mth', 'phy', 'chm'], 'general', 'Consistent general combination: Use of English, Mathematics, Physics, and Chemistry.'),
+  makeComb('comb_agric_eng', 'dept_agric_eng', ['eng', 'mth', 'phy', 'chm'], 'general', 'Consistent general combination: Use of English, Mathematics, Physics, and Chemistry.'),
+
+  // Computing & IT
+  makeComb('comb_computer_science', 'dept_computer_science', ['eng', 'mth', 'phy', 'chm'], 'institution_varies', 'Some institutions accept Biology, Economics, or Geography instead of Chemistry. Confirm official requirements before registration.', ['bio', 'eco', 'geo'], 1),
+  makeComb('comb_software_eng', 'dept_software_eng', ['eng', 'mth', 'phy', 'chm'], 'institution_varies', 'Some institutions accept Biology, Economics, or Geography as the 4th subject. Confirm official requirements before registration.', ['bio', 'eco', 'geo'], 1),
+  makeComb('comb_cyber_sec', 'dept_cyber_sec', ['eng', 'mth', 'phy', 'chm'], 'institution_varies', 'Alternative 4th subjects vary by institution (e.g., Economics, Biology, or Geography). Confirm official requirements before registration.', ['bio', 'eco', 'geo'], 1),
+  makeComb('comb_info_tech', 'dept_info_tech', ['eng', 'mth', 'phy', 'chm'], 'institution_varies', 'Some institutions accept Economics, Biology, or Geography instead of Chemistry. Confirm official requirements before registration.', ['eco', 'bio', 'geo'], 1),
+  makeComb('comb_data_science', 'dept_data_science', ['eng', 'mth', 'phy', 'chm'], 'institution_varies', 'Some institutions accept Economics or Geography in place of Chemistry. Confirm official requirements before registration.', ['eco', 'geo'], 1),
+
+  // Natural & Applied Sciences
+  makeComb('comb_microbiology', 'dept_microbiology', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_biochemistry', 'dept_biochemistry', ['eng', 'bio', 'chm', 'phy'], 'general', 'Consistent general combination: Use of English, Biology, Chemistry, and Physics.'),
+  makeComb('comb_mathematics', 'dept_mathematics', ['eng', 'mth', 'phy', 'chm'], 'institution_varies', 'Some institutions accept Economics or Geography instead of Chemistry. Confirm official requirements before registration.', ['eco', 'geo'], 1),
+  makeComb('comb_physics', 'dept_physics', ['eng', 'phy', 'mth', 'chm'], 'general', 'Consistent general combination: Use of English, Physics, Mathematics, and Chemistry.'),
+  makeComb('comb_chemistry', 'dept_chemistry', ['eng', 'chm', 'phy', 'mth'], 'general', 'Consistent general combination: Use of English, Chemistry, Physics, and Mathematics.'),
+  makeComb('comb_statistics', 'dept_statistics', ['eng', 'mth', 'phy', 'eco'], 'institution_varies', 'Alternative electives vary between Chemistry, Economics, Geography, and Physics. Confirm official requirements before registration.', ['chm', 'geo'], 1),
+
+  // Agriculture
+  makeComb('comb_agriculture', 'dept_agriculture', ['eng', 'bio', 'chm', 'agr'], 'institution_varies', 'Many institutions accept Physics or Mathematics alongside Chemistry and Biology/Agricultural Science. Confirm official requirements before registration.', ['phy', 'mth'], 1),
+  makeComb('comb_animal_sci', 'dept_animal_sci', ['eng', 'bio', 'chm', 'agr'], 'institution_varies', 'Some institutions require Physics or Mathematics. Confirm official requirements before registration.', ['phy', 'mth'], 1),
+  makeComb('comb_food_sci', 'dept_food_sci', ['eng', 'bio', 'chm', 'phy'], 'institution_varies', 'Some institutions accept Mathematics or Agricultural Science in place of Physics/Biology. Confirm official requirements before registration.', ['mth', 'agr'], 1),
+
+  // Education
+  makeComb('comb_edu_bio', 'dept_edu_bio', ['eng', 'bio', 'chm', 'phy'], 'institution_varies', 'Some institutions accept Mathematics or Agricultural Science instead of Physics. Confirm official requirements before registration.', ['mth', 'agr'], 1),
+  makeComb('comb_edu_eng', 'dept_edu_eng', ['eng', 'lit', 'gov', 'crs'], 'institution_varies', 'Third and fourth subjects vary by institution (Government, CRS, Economics, etc.). Confirm official requirements before registration.', ['eco'], 1),
+  makeComb('comb_edu_math', 'dept_edu_math', ['eng', 'mth', 'phy', 'chm'], 'institution_varies', 'Some institutions accept Economics or Geography instead of Chemistry. Confirm official requirements before registration.', ['eco', 'geo'], 1),
+  makeComb('comb_edu_eco', 'dept_edu_eco', ['eng', 'eco', 'mth', 'gov'], 'institution_varies', 'Some institutions accept Commerce or Accounts alongside Economics and Mathematics. Confirm official requirements before registration.', ['com', 'acc'], 1),
+
+  // Arts & Humanities
+  makeComb('comb_english_lit', 'dept_english_lit', ['eng', 'lit', 'gov', 'crs'], 'institution_varies', 'Elective choices vary by institution across Arts and Social Science subjects. Confirm official requirements before registration.', ['eco'], 1),
+  makeComb('comb_crs_studies', 'dept_crs_studies', ['eng', 'crs', 'lit', 'gov'], 'institution_varies', 'Two additional Arts/Social Science subjects vary by institution. Confirm official requirements before registration.', ['eco'], 1),
+
+  // Law
+  makeComb('comb_law', 'dept_law', ['eng', 'lit', 'gov', 'crs'], 'institution_varies', 'Third subject choices vary by institution (e.g., Economics, CRS, IRS, History). Confirm official requirements before registration.', ['eco'], 1),
+
+  // Social Sciences
+  makeComb('comb_economics', 'dept_economics', ['eng', 'mth', 'eco', 'gov'], 'institution_varies', 'The 4th subject varies between Government, Commerce, Geography, and Principles of Accounts. Confirm official requirements before registration.', ['com', 'geo', 'acc'], 1),
+  makeComb('comb_pol_sci', 'dept_pol_sci', ['eng', 'gov', 'eco', 'lit'], 'institution_varies', 'Two additional Arts/Social Science subjects vary by institution. Confirm official requirements before registration.', ['crs', 'geo'], 1),
+  makeComb('comb_sociology', 'dept_sociology', ['eng', 'gov', 'eco', 'lit'], 'institution_varies', 'Elective subjects vary across Social Sciences and Arts. Confirm official requirements before registration.', ['crs', 'geo'], 1),
+  makeComb('comb_intl_rel', 'dept_intl_rel', ['eng', 'gov', 'eco', 'lit'], 'institution_varies', 'Some institutions accept CRS or Geography as electives. Confirm official requirements before registration.', ['crs', 'geo'], 1),
+
+  // Management Sciences
+  makeComb('comb_accounting', 'dept_accounting', ['eng', 'mth', 'eco', 'acc'], 'institution_varies', 'Some institutions accept Commerce or Government in place of Principles of Accounts. Confirm official requirements before registration.', ['com', 'gov'], 1),
+  makeComb('comb_bus_admin', 'dept_bus_admin', ['eng', 'mth', 'eco', 'com'], 'institution_varies', 'Some institutions accept Government or Principles of Accounts instead of Commerce. Confirm official requirements before registration.', ['gov', 'acc'], 1),
+  makeComb('comb_banking_fin', 'dept_banking_fin', ['eng', 'mth', 'eco', 'acc'], 'institution_varies', 'Some institutions accept Commerce or Government in place of Principles of Accounts. Confirm official requirements before registration.', ['com', 'gov'], 1),
+
+  // Environmental Sciences
+  makeComb('comb_geography', 'dept_geography', ['eng', 'geo', 'eco', 'mth'], 'institution_varies', 'Other electives vary between Biology, Chemistry, Physics, and Economics. Confirm official requirements before registration.', ['bio', 'chm', 'phy'], 1),
+  makeComb('comb_architecture', 'dept_architecture', ['eng', 'mth', 'phy', 'chm'], 'institution_varies', 'Some institutions accept Geography or Economics as the 4th subject. Confirm official requirements before registration.', ['geo', 'eco'], 1),
+  makeComb('comb_urban_plan', 'dept_urban_plan', ['eng', 'mth', 'geo', 'eco'], 'institution_varies', 'Some institutions require Physics or Chemistry alongside Mathematics and Geography. Confirm official requirements before registration.', ['phy', 'chm'], 1),
+
+  // Communication & Media Studies
+  makeComb('comb_mass_comm', 'dept_mass_comm', ['eng', 'lit', 'gov', 'crs'], 'institution_varies', 'Some institutions accept Economics or Commerce in place of CRS. Confirm official requirements before registration.', ['eco', 'com'], 1),
+  makeComb('comb_journalism', 'dept_journalism', ['eng', 'lit', 'gov', 'crs'], 'institution_varies', 'Elective requirements vary across institutions. Confirm official requirements before registration.', ['eco', 'com'], 1),
 ];
 
 export const DEFAULT_EXAM_CONFIG: ExaminationConfig = {
@@ -111,6 +271,8 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
     'This platform is an independent, 100% free educational practice portal created to help candidates prepare for the UTME. It is not affiliated with, endorsed by, or connected to the Joint Admissions and Matriculation Board (JAMB). All scores, mock questions, and subject combinations shown here are for practice purposes only and do not replace official JAMB UTME results, official IBASS verification, or JAMB portal registration.',
   updatedAt: SEED_ISO,
 };
+
+export const DEFAULT_REFERENCE_BOOKS: ReferenceBook[] = [];
 
 // Helper for concise accurate question definition: [topicId, stem, A, B, C, D, correct, explanation]
 type QTuple = [string, string, string, string, string, string, OptionLetter, string];

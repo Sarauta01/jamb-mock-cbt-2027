@@ -19,10 +19,13 @@ export const MAX_LENGTHS = {
   displayName: 120,
   platformName: 120,
   ownerName: 120,
-  ownerBio: 400,
+  ownerBio: 2000,
   contactInfo: 160,
   ownerPhotoUrl: 80000,
   disclaimerText: 600,
+  messageSenderName: 80,
+  messageSenderContact: 120,
+  messageBody: 280,
 } as const;
 
 export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -216,6 +219,55 @@ export function buildContactHref(
   return null;
 }
 
+export function formatDisplayPhoneNumber(contactInfo: string | undefined): string {
+  if (typeof contactInfo !== 'string') return '';
+  const trimmed = contactInfo.trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (/^234\d{10}$/.test(digits)) {
+    const local = digits.slice(3);
+    return `+234 ${local.slice(0, 3)} ${local.slice(3, 6)} ${local.slice(6)}`;
+  }
+  if (/^0\d{10}$/.test(digits)) {
+    return `+234 ${digits.slice(1, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`;
+  }
+  return trimmed;
+}
+
+export function validateDirectMessageInput(input: {
+  senderName?: unknown;
+  senderContact?: unknown;
+  message?: unknown;
+}): {
+  valid: boolean;
+  error?: string;
+  cleaned: { senderName: string; senderContact: string; message: string };
+} {
+  const rawName = typeof input.senderName === 'string' ? input.senderName.trim().replace(/\s+/g, ' ') : '';
+  const senderName = rawName ? rawName.slice(0, MAX_LENGTHS.messageSenderName) : 'Anonymous Student';
+  const senderContact =
+    typeof input.senderContact === 'string'
+      ? input.senderContact.trim().slice(0, MAX_LENGTHS.messageSenderContact)
+      : '';
+  const message =
+    typeof input.message === 'string' ? input.message.trim() : '';
+
+  if (message.length < 5) {
+    return {
+      valid: false,
+      error: 'Please write at least 5 characters before sending your message.',
+      cleaned: { senderName, senderContact, message },
+    };
+  }
+  if (message.length > MAX_LENGTHS.messageBody) {
+    return {
+      valid: false,
+      error: `Message must be ${MAX_LENGTHS.messageBody} characters or fewer.`,
+      cleaned: { senderName, senderContact, message: message.slice(0, MAX_LENGTHS.messageBody) },
+    };
+  }
+  return { valid: true, cleaned: { senderName, senderContact, message } };
+}
+
 export interface SystemSettingsPatch {
   platformName?: unknown;
   examYear?: unknown;
@@ -224,6 +276,7 @@ export interface SystemSettingsPatch {
   ownerBio?: unknown;
   contactInfo?: unknown;
   ownerPhotoUrl?: unknown;
+  ownerPhotoSize?: unknown;
   disclaimerText?: unknown;
 }
 
@@ -303,6 +356,13 @@ export function normalizeSystemSettingsUpdate(
     }
   }
 
+  const nextOwnerPhotoSize =
+    patch.ownerPhotoSize === 'small' ||
+    patch.ownerPhotoSize === 'medium' ||
+    patch.ownerPhotoSize === 'large'
+      ? patch.ownerPhotoSize
+      : (current.ownerPhotoSize ?? 'medium');
+
   const nextDisclaimerText =
     typeof patch.disclaimerText === 'string'
       ? patch.disclaimerText.trim().slice(0, MAX_LENGTHS.disclaimerText)
@@ -320,6 +380,7 @@ export function normalizeSystemSettingsUpdate(
       ownerBio: nextOwnerBio,
       contactInfo: nextContactInfo,
       ownerPhotoUrl: nextOwnerPhotoUrl,
+      ownerPhotoSize: nextOwnerPhotoSize,
       disclaimerText: nextDisclaimerText,
       updatedAt: nowIso,
     },

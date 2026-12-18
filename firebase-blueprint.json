@@ -247,13 +247,28 @@
         "retentionDays": { "type": "number" },
         "isPublic": { "type": "boolean" },
         "ownerName": { "type": "string", "maxLength": 120 },
-        "ownerBio": { "type": "string", "maxLength": 400 },
+        "ownerBio": { "type": "string", "maxLength": 2000 },
         "contactInfo": { "type": "string", "maxLength": 160 },
         "ownerPhotoUrl": { "type": "string", "maxLength": 80000 },
+        "ownerPhotoSize": { "type": "string", "enum": ["small", "medium", "large"] },
         "disclaimerText": { "type": "string", "maxLength": 600 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "platformName", "examYear", "retentionDays", "isPublic", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Private direct message submitted by a visitor to the platform owner dashboard.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "senderContact": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 280 },
+        "status": { "type": "string", "enum": ["unread", "read"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderName", "message", "status", "createdAt"]
     },
     "QuestionBankState": {
       "title": "QuestionBankState",
@@ -333,6 +348,10 @@
     "/question_bank_state/{stateId}": {
       "schema": { "$ref": "#/entities/QuestionBankState" },
       "description": "Synchronized state for deleted or replaced demonstration questions."
+    },
+    "/direct_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Private student/visitor messages submitted from the home page to the administrator dashboard."
     }
   }
 }

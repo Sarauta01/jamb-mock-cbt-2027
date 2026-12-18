@@ -38,16 +38,19 @@ import {
   sanitizeTopicNameForSubject,
   stripLegacyDemoPrefix,
   SUBJECT_CODE_PATTERN,
+  validateDirectMessageInput,
   validateQuestionInput,
   validateStudentName,
 } from '../utils/validation.ts';
 import {
+  deleteDirectMessageFromFirestore,
   recoverGuestFromFirestore,
   syncAdminRecordToFirestore,
   syncAnswerToFirestore,
   syncAttemptStartToFirestore,
   syncAuditLogToFirestore,
   syncDepartmentToFirestore,
+  syncDirectMessageToFirestore,
   syncExaminationToFirestore,
   syncGuestRecoveryToFirestore,
   syncQuestionBankStateToFirestore,
@@ -56,6 +59,7 @@ import {
   syncSubjectToFirestore,
   syncSystemSettingsToFirestore,
   syncTopicToFirestore,
+  updateDirectMessageStatusInFirestore,
 } from './firestoreSync.ts';
 import type {
   ActiveAttemptPayload,
@@ -64,22 +68,32 @@ import type {
   AdminRole,
   AttemptAnswerState,
   AuditLogEntry,
+  CombinationGuidanceType,
+  CombinationVerificationStatus,
   CsvImportMode,
   CsvStatusOverride,
   Department,
   DepartmentSubjectCombination,
+  DirectMessageRecord,
+  DirectMessageStatus,
+  DuplicatePair,
   ExaminationConfig,
   ExaminationResult,
   GuestSessionResponse,
   OptionLetter,
+  OwnerPhotoSize,
+  QuestionDifficulty,
   QuestionFull,
   QuestionKey,
   QuestionPublic,
   QuestionStatus,
+  QuestionValidationChecks,
+  ReferenceBook,
   Subject,
   SystemSettings,
   Topic,
 } from '../types/cbt.ts';
+import { formatProfessionalTitleCase, normalizeLookupKey } from '../utils/textFormat.ts';
 
 export const BOOTSTRAPPED_OWNER_EMAIL = 'tahirsanialhassan3@gmail.com';
 const STATIC_ATTEMPTS_KEY = 'naijaprep_static_attempts_v1';
@@ -97,6 +111,18 @@ export interface CatalogResponse {
   publishedCountsBySubject: Record<string, number>;
 }
 
+export interface ExposureAnalyticsSummary {
+  totalExposures: number;
+  uniqueQuestionsExposed: number;
+  publishedCount: number;
+  totalTrackedGuests: number;
+  activeAttempts: number;
+  rotatedAttempts: number;
+  validationQueueCount: number;
+  duplicateCount: number;
+  coveragePercent: number;
+}
+
 export interface AdminOverviewData {
   admin: { uid: string; email: string; role: AdminRole; displayName: string };
   stats: {
@@ -105,14 +131,19 @@ export interface AdminOverviewData {
     totalGuestStudents: number;
     activeDepartments: number;
     activeSubjects: number;
+    totalSubjects?: number;
+    unreadMessagesCount?: number;
+    exposureAnalytics?: ExposureAnalyticsSummary;
     questionStats: {
       total: number;
       published: number;
       approved: number;
+      validation?: number;
       draft: number;
       archived: number;
       demo: number;
       custom: number;
+      aiGenerated?: number;
     };
   };
   recentResults: ExaminationResult[];
@@ -123,10 +154,12 @@ export interface AdminOverviewData {
   departments: Department[];
   combinations: DepartmentSubjectCombination[];
   questions: QuestionFull[];
+  referenceBooks?: ReferenceBook[];
   examination: ExaminationConfig;
   systemSettings: SystemSettings;
   administrators: AdministratorRecord[];
   auditLogs: AuditLogEntry[];
+  directMessages?: DirectMessageRecord[];
 }
 
 interface StoredStaticAttempt extends ActiveAttemptPayload {
@@ -473,6 +506,10 @@ async function loadStaticCatalogFromFirestoreAndSeed(): Promise<{
           typeof d.ownerPhotoUrl === 'string'
             ? d.ownerPhotoUrl
             : DEFAULT_SYSTEM_SETTINGS.ownerPhotoUrl,
+        ownerPhotoSize:
+          d.ownerPhotoSize === 'small' || d.ownerPhotoSize === 'large'
+            ? (d.ownerPhotoSize as OwnerPhotoSize)
+            : 'medium',
         disclaimerText:
           typeof d.disclaimerText === 'string'
             ? d.disclaimerText
@@ -552,6 +589,10 @@ export async function fetchCatalogData(): Promise<CatalogResponse> {
               typeof d.ownerPhotoUrl === 'string'
                 ? d.ownerPhotoUrl
                 : (serverCatalog.systemSettings.ownerPhotoUrl ?? DEFAULT_SYSTEM_SETTINGS.ownerPhotoUrl),
+            ownerPhotoSize:
+              d.ownerPhotoSize === 'small' || d.ownerPhotoSize === 'large'
+                ? (d.ownerPhotoSize as OwnerPhotoSize)
+                : (serverCatalog.systemSettings.ownerPhotoSize ?? 'medium'),
             disclaimerText:
               typeof d.disclaimerText === 'string'
                 ? d.disclaimerText
@@ -585,7 +626,9 @@ export async function fetchCatalogData(): Promise<CatalogResponse> {
 
 export async function createGuestSessionData(params: {
   studentName: string;
-  departmentId: string;
+  departmentId?: string;
+  customDepartmentName?: string;
+  customElectiveSubjectIds?: string[];
 }): Promise<GuestSessionResponse> {
   if (await isBackendAvailable()) {
     const res = await fetch('/api/guest/session', {
@@ -604,16 +647,62 @@ export async function createGuestSessionData(params: {
   if (!nameCheck.valid) {
     throw new Error(nameCheck.error || 'Please enter a valid name or nickname (2-80 characters).');
   }
-  const cleanedName = nameCheck.cleaned;
+  const cleanedName = formatProfessionalTitleCase(nameCheck.cleaned);
   const catalog = await loadStaticCatalogFromFirestoreAndSeed();
-  const dept = catalog.departments.find((d) => d.id === params.departmentId && d.isActive);
-  if (!dept) {
-    throw new Error('Selected department is unavailable.');
+
+  let dept: Department | undefined;
+  let comb: DepartmentSubjectCombination | undefined;
+  let isCustomDepartment = false;
+  let customElectiveSubjectIds: string[] | undefined;
+
+  if (params.departmentId && !params.departmentId.startsWith('custom_')) {
+    dept = catalog.departments.find((d) => d.id === params.departmentId && d.isActive);
+    comb = dept ? catalog.combinations.find((c) => c.departmentId === dept!.id && c.isActive) : undefined;
+    if (!dept || !comb) {
+      throw new Error('Selected department is unavailable.');
+    }
+  } else if (params.customDepartmentName) {
+    const formattedDept = formatProfessionalTitleCase(params.customDepartmentName);
+    const lookup = normalizeLookupKey(formattedDept);
+    const matchedDept = catalog.departments.find((d) => d.isActive && normalizeLookupKey(d.name) === lookup);
+    if (matchedDept) {
+      const matchedComb = catalog.combinations.find((c) => c.departmentId === matchedDept.id && c.isActive);
+      if (matchedComb) {
+        dept = matchedDept;
+        comb = matchedComb;
+      }
+    }
+    if (!dept || !comb) {
+      const electives = [...new Set((params.customElectiveSubjectIds || []).filter((id) => id !== 'eng'))].slice(0, 3);
+      const ids = ['eng', ...electives];
+      if (!validateDepartmentCombination(ids, 'eng').valid) {
+        throw new Error('Please choose 3 distinct elective subjects (Use of English is compulsory).');
+      }
+      const customId = `custom_${lookup.replace(/\s+/g, '_').slice(0, 48)}`;
+      dept = {
+        id: customId,
+        name: formattedDept,
+        faculty: 'Candidate-Entered Programme',
+        ibassReference: 'Custom practice entry — confirm official subject requirements before registration.',
+        isActive: true,
+      };
+      comb = {
+        id: `comb_${customId}`,
+        departmentId: customId,
+        compulsorySubjectId: 'eng',
+        subjectIds: ids,
+        guidanceType: 'institution_varies',
+        verificationStatus: 'draft',
+        notes: 'Custom programme entered by candidate. Confirm official requirements before registration.',
+        isActive: true,
+      };
+      isCustomDepartment = true;
+      customElectiveSubjectIds = electives;
+    }
+  } else {
+    throw new Error('Please select or enter your intended department.');
   }
-  const comb = catalog.combinations.find((c) => c.departmentId === dept.id && c.isActive);
-  if (!comb) {
-    throw new Error('No verified subject combination configured for this department.');
-  }
+
   const subjects = resolveCombinationSubjects(comb, catalog.subjects);
   if (subjects.length !== 4) {
     throw new Error('Department subject combination is incomplete.');
@@ -643,6 +732,8 @@ export async function createGuestSessionData(params: {
     department: dept,
     subjects,
     combination: comb,
+    isCustomDepartment,
+    customElectiveSubjectIds,
   };
   void syncGuestRecoveryToFirestore(session).catch(() => undefined);
   return session;
@@ -656,6 +747,8 @@ export async function startExamSessionData(session: GuestSessionResponse): Promi
       body: JSON.stringify({
         guestSessionToken: session.guestSessionToken,
         departmentId: session.department.id,
+        customDepartmentName: session.isCustomDepartment ? session.department.name : undefined,
+        customElectiveSubjectIds: session.customElectiveSubjectIds,
         studentName: session.studentName,
       }),
     });
@@ -674,8 +767,9 @@ export async function startExamSessionData(session: GuestSessionResponse): Promi
   }
 
   const attemptId = generateIdClient('att_static');
+  const rotatedSubjects = resolveCombinationSubjects(session.combination, catalog.subjects, attemptId);
   const { questions } = buildExamPaper(
-    session.subjects,
+    rotatedSubjects,
     catalog.questionsPublic,
     catalog.examination,
     attemptId,
@@ -696,7 +790,8 @@ export async function startExamSessionData(session: GuestSessionResponse): Promi
     departmentName: session.department.name,
     examinationId: catalog.examination.id,
     examinationTitle: catalog.examination.title,
-    subjects: session.subjects,
+    subjects: rotatedSubjects,
+    subjectOrderRotated: true,
     startedAtMs: now,
     expiresAtMs,
     serverNowMs: now,
@@ -1029,6 +1124,7 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
     guestSnap,
     admSnap,
     logSnap,
+    msgSnap,
     setSnap,
     bankState,
   ] = await Promise.all([
@@ -1044,6 +1140,7 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
     getDocs(collection(db, 'guest_recovery_tokens')).catch(() => null),
     getDocs(collection(db, 'administrators')).catch(() => null),
     getDocs(collection(db, 'audit_logs')).catch(() => null),
+    getDocs(collection(db, 'direct_messages')).catch(() => null),
     getDoc(doc(db, 'system_settings', 'global')).catch(() => null),
     readQuestionBankStateFromFirestore(),
   ]);
@@ -1195,6 +1292,10 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
             typeof setSnap.data().ownerPhotoUrl === 'string'
               ? setSnap.data().ownerPhotoUrl
               : DEFAULT_SYSTEM_SETTINGS.ownerPhotoUrl,
+          ownerPhotoSize:
+            setSnap.data().ownerPhotoSize === 'small' || setSnap.data().ownerPhotoSize === 'large'
+              ? (setSnap.data().ownerPhotoSize as OwnerPhotoSize)
+              : 'medium',
           disclaimerText:
             typeof setSnap.data().disclaimerText === 'string'
               ? setSnap.data().disclaimerText
@@ -1261,6 +1362,22 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
     }
   }
 
+  const directMessages: DirectMessageRecord[] = msgSnap
+    ? msgSnap.docs
+        .map((d) => {
+          const md = d.data();
+          return {
+            id: String(md.id || d.id),
+            senderName: String(md.senderName || 'Anonymous Student'),
+            senderContact: typeof md.senderContact === 'string' ? md.senderContact : '',
+            message: String(md.message || ''),
+            status: md.status === 'read' ? 'read' : 'unread',
+            createdAt: toIsoString(md.createdAt),
+          } satisfies DirectMessageRecord;
+        })
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+    : [];
+
   return {
     admin,
     stats: {
@@ -1269,6 +1386,7 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
       totalGuestStudents: uniqueGuests.size,
       activeDepartments: departments.filter((d) => d.isActive).length,
       activeSubjects: subjects.filter((s) => s.isActive).length,
+      unreadMessagesCount: directMessages.filter((m) => m.status === 'unread').length,
       questionStats: {
         total: questions.length,
         published: questions.filter((q) => q.status === 'published').length,
@@ -1291,6 +1409,7 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
     systemSettings,
     administrators: Array.from(adminMap.values()),
     auditLogs,
+    directMessages,
   };
 }
 
@@ -1342,6 +1461,11 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
         ? fsOverview.systemSettings
         : serverOverview.systemSettings;
 
+    const mergedMessages = mergeById(
+      serverOverview.directMessages || [],
+      fsOverview.directMessages || [],
+    ).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
     return {
       ...serverOverview,
       systemSettings: mergedSettings,
@@ -1362,11 +1486,13 @@ export async function loadAdminOverviewData(token: string): Promise<AdminOvervie
           fsOverview.stats.totalGuestStudents,
           uniqueGuests.size,
         ),
+        unreadMessagesCount: mergedMessages.filter((m) => m.status === 'unread').length,
       },
       recentResults: mergedResults.slice(0, 100),
       recentAttempts: mergedAttempts.slice(0, 50),
       hiddenSeedCount: serverHiddenSeedCount,
       auditLogs: mergedAuditLogs.slice(0, 100),
+      directMessages: mergedMessages,
     };
   }
 
@@ -2452,6 +2578,7 @@ export async function adminSaveSettingsData(
       | 'ownerBio'
       | 'contactInfo'
       | 'ownerPhotoUrl'
+      | 'ownerPhotoSize'
       | 'disclaimerText'
     >
   >,
@@ -2490,6 +2617,10 @@ export async function adminSaveSettingsData(
           typeof d.ownerPhotoUrl === 'string'
             ? d.ownerPhotoUrl
             : DEFAULT_SYSTEM_SETTINGS.ownerPhotoUrl,
+        ownerPhotoSize:
+          d.ownerPhotoSize === 'small' || d.ownerPhotoSize === 'large'
+            ? (d.ownerPhotoSize as OwnerPhotoSize)
+            : 'medium',
         disclaimerText:
           typeof d.disclaimerText === 'string'
             ? d.disclaimerText
@@ -2514,3 +2645,358 @@ export async function adminSaveSettingsData(
     `Updated platform brand (${nextSettings.platformName}), owner (${nextSettings.ownerName || 'none'}), retention=${nextSettings.retentionDays}d`,
   );
 }
+
+// ------------------------------------------------------------------
+// Controlled Platform Upgrade Admin Helpers
+// ------------------------------------------------------------------
+export async function adminUpdateSubjectData(
+  token: string,
+  subjectId: string,
+  payload: {
+    code?: string;
+    name?: string;
+    isActive?: boolean;
+    syllabusVerified?: boolean;
+    syllabusNote?: string;
+  },
+): Promise<Subject> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('Subject metadata editing requires the live server backend.');
+  }
+  const res = await adminFetchServer(token, `/api/admin/subjects/${encodeURIComponent(subjectId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  if (res.subject) {
+    await syncSubjectToFirestore(res.subject).catch(() => undefined);
+  }
+  return res.subject as Subject;
+}
+
+export async function adminCreateTopicData(
+  token: string,
+  payload: { subjectId: string; name: string; subtopics?: string[] },
+): Promise<Topic> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('Creating topics with subtopics requires the live server backend.');
+  }
+  const res = await adminFetchServer(token, '/api/admin/topics', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (res.topic) {
+    await syncTopicToFirestore(res.topic).catch(() => undefined);
+  }
+  return res.topic as Topic;
+}
+
+export async function adminUpdateTopicData(
+  token: string,
+  topicId: string,
+  payload: { name?: string; subtopics?: string[]; isActive?: boolean },
+): Promise<Topic> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('Updating topics requires the live server backend.');
+  }
+  const res = await adminFetchServer(token, `/api/admin/topics/${encodeURIComponent(topicId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  if (res.topic) {
+    await syncTopicToFirestore(res.topic).catch(() => undefined);
+  }
+  return res.topic as Topic;
+}
+
+export async function adminFetchDuplicateQuestionsData(
+  token: string,
+  subjectId?: string,
+): Promise<{ pairs: DuplicatePair[]; count: number }> {
+  if (!(await isBackendAvailable())) {
+    return { pairs: [], count: 0 };
+  }
+  const qs = subjectId && subjectId !== 'all' ? `?subjectId=${encodeURIComponent(subjectId)}` : '';
+  return (await adminFetchServer(token, `/api/admin/questions/duplicates${qs}`)) as {
+    pairs: DuplicatePair[];
+    count: number;
+  };
+}
+
+export async function adminTransitionQuestionWorkflowData(
+  token: string,
+  questionId: string,
+  payload: { nextStatus: QuestionStatus; validationChecks?: QuestionValidationChecks },
+): Promise<QuestionFull> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('Workflow transitions require the live server backend.');
+  }
+  const res = await adminFetchServer(token, `/api/admin/questions/${encodeURIComponent(questionId)}/workflow`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (res.question) {
+    await syncQuestionToFirestore(res.question).catch(() => undefined);
+  }
+  return res.question as QuestionFull;
+}
+
+export async function adminFetchReferenceBooksData(token: string): Promise<ReferenceBook[]> {
+  if (!(await isBackendAvailable())) return [];
+  const res = await adminFetchServer(token, '/api/admin/reference-books');
+  return (res.books || []) as ReferenceBook[];
+}
+
+export async function adminCreateReferenceBookData(
+  token: string,
+  payload: { title: string; author: string; subjectId: string; academicSession?: string; notes?: string },
+): Promise<{ book: ReferenceBook }> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('Configuring reference books requires the live server backend.');
+  }
+  return (await adminFetchServer(token, '/api/admin/reference-books', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })) as { book: ReferenceBook };
+}
+
+export async function adminDeleteReferenceBookData(
+  token: string,
+  bookId: string,
+): Promise<{ deleted: true; bookId: string }> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('Managing reference books requires the live server backend.');
+  }
+  return (await adminFetchServer(token, `/api/admin/reference-books/${encodeURIComponent(bookId)}`, {
+    method: 'DELETE',
+  })) as { deleted: true; bookId: string };
+}
+
+export async function adminExtractPdfTextData(
+  token: string,
+  file: File,
+): Promise<{ text: string; totalPages: number; truncated: boolean }> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('PDF text extraction requires the live server backend.');
+  }
+  const res = await fetch('/api/admin/reference-books/extract-pdf', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/pdf',
+      Authorization: `Bearer ${token}`,
+    },
+    body: file,
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Unable to extract text from PDF.');
+  }
+  return json as { text: string; totalPages: number; truncated: boolean };
+}
+
+export async function adminAddReferenceChunkData(
+  token: string,
+  bookId: string,
+  payload: { label: string; chapter?: string; pageRange?: string; content: string; subjectIdCheck?: string },
+): Promise<{ book: ReferenceBook }> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('Reference book uploads require the live server backend.');
+  }
+  return (await adminFetchServer(token, `/api/admin/reference-books/${encodeURIComponent(bookId)}/chunks`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })) as { book: ReferenceBook };
+}
+
+export async function adminDeleteReferenceChunkData(
+  token: string,
+  bookId: string,
+  chunkId: string,
+): Promise<{ book: ReferenceBook }> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('Managing reference excerpts requires the live server backend.');
+  }
+  return (await adminFetchServer(
+    token,
+    `/api/admin/reference-books/${encodeURIComponent(bookId)}/chunks/${encodeURIComponent(chunkId)}`,
+    { method: 'DELETE' },
+  )) as { book: ReferenceBook };
+}
+
+export async function adminGenerateAiDraftsData(
+  token: string,
+  payload: {
+    subjectId: string;
+    topicId: string;
+    subtopic?: string;
+    difficulty: QuestionDifficulty;
+    count: number;
+    questionStyle?: 'standard_utme' | 'comprehension' | 'application' | 'conceptual';
+    referenceBookId?: string;
+    referenceChunkId?: string;
+    customGuidance?: string;
+  },
+): Promise<{
+  generatedCount: number;
+  questions: QuestionFull[];
+  duplicateWarnings: DuplicatePair[];
+  usedReferenceChunk: boolean;
+}> {
+  if (!(await isBackendAvailable())) {
+    throw new Error('AI question generation requires the live server backend.');
+  }
+  return (await adminFetchServer(token, '/api/admin/ai/generate-questions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })) as {
+    generatedCount: number;
+    questions: QuestionFull[];
+    duplicateWarnings: DuplicatePair[];
+    usedReferenceChunk: boolean;
+  };
+}
+
+export async function adminSaveDepartmentWithMetadataData(
+  token: string,
+  editingDeptId: string | null,
+  payload: {
+    name: string;
+    faculty: string;
+    ibassReference: string;
+    subjectIds: string[];
+    isActive: boolean;
+    notes?: string;
+    guidanceType?: CombinationGuidanceType;
+    verificationStatus?: CombinationVerificationStatus;
+    verificationSource?: string;
+    verificationDate?: string;
+    academicSession?: string;
+    alternativeSubjectIds?: string[];
+  },
+): Promise<void> {
+  if (await isBackendAvailable()) {
+    const res = editingDeptId
+      ? await adminFetchServer(token, `/api/admin/departments/${encodeURIComponent(editingDeptId)}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        })
+      : await adminFetchServer(token, '/api/admin/departments', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+    if (res.department && res.combination) {
+      await syncDepartmentToFirestore(res.department, res.combination).catch(() => undefined);
+    }
+    return;
+  }
+  return adminSaveDepartmentData(token, editingDeptId, payload);
+}
+
+// ------------------------------------------------------------------
+// Direct Messages (Public Send + Admin Inbox)
+// ------------------------------------------------------------------
+export async function submitDirectMessageData(payload: {
+  senderName?: string;
+  senderContact?: string;
+  message: string;
+}): Promise<DirectMessageRecord> {
+  const check = validateDirectMessageInput(payload);
+  if (!check.valid) {
+    throw new Error(check.error || 'Please enter a valid message.');
+  }
+  const cleanPayload = {
+    senderName: check.cleaned.senderName
+      ? formatProfessionalTitleCase(check.cleaned.senderName)
+      : 'Anonymous Student',
+    senderContact: check.cleaned.senderContact,
+    message: check.cleaned.message,
+  };
+
+  if (await isBackendAvailable()) {
+    const res = await fetch('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cleanPayload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.message) {
+      throw new Error(data.error || 'Unable to send your message right now. Please try again.');
+    }
+    const created = data.message as DirectMessageRecord;
+    void syncDirectMessageToFirestore(created).catch(() => undefined);
+    return created;
+  }
+
+  const created: DirectMessageRecord = {
+    id: generateIdClient('msg'),
+    senderName: cleanPayload.senderName,
+    senderContact: cleanPayload.senderContact,
+    message: cleanPayload.message,
+    status: 'unread',
+    createdAt: new Date().toISOString(),
+  };
+  await syncDirectMessageToFirestore(created);
+  return created;
+}
+
+export async function adminFetchMessagesData(
+  token: string,
+): Promise<{ messages: DirectMessageRecord[]; unreadCount: number }> {
+  if (await isBackendAvailable()) {
+    return (await adminFetchServer(token, '/api/admin/messages')) as {
+      messages: DirectMessageRecord[];
+      unreadCount: number;
+    };
+  }
+  await verifyStaticAdmin();
+  const snap = await getDocs(collection(db, 'direct_messages'));
+  const messages: DirectMessageRecord[] = snap.docs
+    .map((d) => {
+      const md = d.data();
+      return {
+        id: String(md.id || d.id),
+        senderName: String(md.senderName || 'Anonymous Student'),
+        senderContact: typeof md.senderContact === 'string' ? md.senderContact : '',
+        message: String(md.message || ''),
+        status: md.status === 'read' ? 'read' : 'unread',
+        createdAt: toIsoString(md.createdAt),
+      } satisfies DirectMessageRecord;
+    })
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  return {
+    messages,
+    unreadCount: messages.filter((m) => m.status === 'unread').length,
+  };
+}
+
+export async function adminUpdateMessageStatusData(
+  token: string,
+  messageId: string,
+  status: DirectMessageStatus,
+): Promise<void> {
+  if (await isBackendAvailable()) {
+    await adminFetchServer(token, `/api/admin/messages/${encodeURIComponent(messageId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    await updateDirectMessageStatusInFirestore(messageId, status).catch(() => undefined);
+    return;
+  }
+  await verifyStaticAdmin();
+  await updateDirectMessageStatusInFirestore(messageId, status);
+}
+
+export async function adminDeleteMessageData(
+  token: string,
+  messageId: string,
+): Promise<void> {
+  if (await isBackendAvailable()) {
+    await adminFetchServer(token, `/api/admin/messages/${encodeURIComponent(messageId)}`, {
+      method: 'DELETE',
+    });
+    await deleteDirectMessageFromFirestore(messageId).catch(() => undefined);
+    return;
+  }
+  await verifyStaticAdmin();
+  await deleteDirectMessageFromFirestore(messageId);
+}
+

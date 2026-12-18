@@ -1,4 +1,5 @@
 import {
+  deleteDoc,
   doc,
   getDoc,
   serverTimestamp,
@@ -14,6 +15,8 @@ import type {
   AuditLogEntry,
   Department,
   DepartmentSubjectCombination,
+  DirectMessageRecord,
+  DirectMessageStatus,
   ExaminationConfig,
   ExaminationResult,
   GuestSessionResponse,
@@ -297,6 +300,7 @@ export async function syncQuestionToFirestore(q: QuestionFull): Promise<void> {
     const qRef = doc(db, 'questions', q.id);
     const existingQ = await getDoc(qRef);
     const batch = writeBatch(db);
+    const firestoreStatus = q.status === 'validation' ? 'draft' : q.status;
     if (existingQ.exists()) {
       batch.update(qRef, {
         subjectId: q.subjectId,
@@ -307,7 +311,7 @@ export async function syncQuestionToFirestore(q: QuestionFull): Promise<void> {
         optionC: q.optionC,
         optionD: q.optionD,
         imageUrl: q.imageUrl || '',
-        status: q.status,
+        status: firestoreStatus,
         isDemo: q.isDemo,
         updatedAt: serverTimestamp(),
       });
@@ -322,7 +326,7 @@ export async function syncQuestionToFirestore(q: QuestionFull): Promise<void> {
         optionC: q.optionC,
         optionD: q.optionD,
         imageUrl: q.imageUrl || '',
-        status: q.status,
+        status: firestoreStatus,
         isDemo: q.isDemo,
         createdBy: (q.createdBy || 'admin').slice(0, 128),
         createdAt: serverTimestamp(),
@@ -401,9 +405,13 @@ export async function syncSystemSettingsToFirestore(settings: SystemSettings): P
       retentionDays: settings.retentionDays,
       isPublic: settings.isPublic,
       ownerName: (settings.ownerName ?? '').trim().slice(0, 120),
-      ownerBio: (settings.ownerBio ?? '').trim().slice(0, 400),
+      ownerBio: (settings.ownerBio ?? '').trim().slice(0, 2000),
       contactInfo: (settings.contactInfo ?? '').trim().slice(0, 160),
       ownerPhotoUrl: (settings.ownerPhotoUrl ?? '').trim().slice(0, 80000),
+      ownerPhotoSize:
+        settings.ownerPhotoSize === 'small' || settings.ownerPhotoSize === 'large'
+          ? settings.ownerPhotoSize
+          : 'medium',
       disclaimerText: (settings.disclaimerText ?? '').trim().slice(0, 600),
       updatedAt: serverTimestamp(),
     });
@@ -474,5 +482,45 @@ export async function syncAuditLogToFirestore(entry: AuditLogEntry): Promise<voi
     });
   } catch (error) {
     if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function syncDirectMessageToFirestore(msg: DirectMessageRecord): Promise<void> {
+  const path = `direct_messages/${msg.id}`;
+  try {
+    await setDoc(doc(db, 'direct_messages', msg.id), {
+      id: msg.id,
+      senderName: msg.senderName.trim().slice(0, 80),
+      ...(msg.senderContact ? { senderContact: msg.senderContact.trim().slice(0, 120) } : {}),
+      message: msg.message.trim().slice(0, 280),
+      status: 'unread',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+export async function updateDirectMessageStatusInFirestore(
+  messageId: string,
+  status: DirectMessageStatus,
+): Promise<void> {
+  const path = `direct_messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'direct_messages', messageId), { status });
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+export async function deleteDirectMessageFromFirestore(messageId: string): Promise<void> {
+  const path = `direct_messages/${messageId}`;
+  try {
+    await deleteDoc(doc(db, 'direct_messages', messageId));
+  } catch (error) {
+    if (isPermissionDenied(error)) handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
   }
 }

@@ -208,7 +208,10 @@ export function parseQuestionImportCsv(
     const imageUrl = sanitizeImageUrl(getCol(row, 'image_url'));
     const statusRaw = (getCol(row, 'status') || 'draft').toLowerCase();
     const rowStatus: QuestionStatus =
-      statusRaw === 'published' || statusRaw === 'approved' || statusRaw === 'archived'
+      statusRaw === 'published' ||
+      statusRaw === 'approved' ||
+      statusRaw === 'validation' ||
+      statusRaw === 'archived'
         ? statusRaw
         : 'draft';
     const explicitRowStatus = rowStatuses?.[rowNumber];

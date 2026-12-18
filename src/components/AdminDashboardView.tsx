@@ -6,6 +6,9 @@ import {
   Eye,
   FileUp,
   LogOut,
+  Mail,
+  MailOpen,
+  MessageCircle,
   Plus,
   Printer,
   RefreshCw,
@@ -17,11 +20,15 @@ import {
 } from 'lucide-react';
 import { auth } from '../firebase.ts';
 import type {
+  CombinationGuidanceType,
+  CombinationVerificationStatus,
   CsvImportMode,
   CsvStatusOverride,
   Department,
+  DirectMessageRecord,
   ExaminationResult,
   OptionLetter,
+  OwnerPhotoSize,
   QuestionFull,
   QuestionStatus,
   Subject,
@@ -33,25 +40,37 @@ import {
   serializeCsv,
 } from '../utils/csv.ts';
 import { compressPassportImageFile } from '../utils/imageCompress.ts';
+import { buildContactHref, formatDisplayPhoneNumber } from '../utils/validation.ts';
 import {
   adminAddSubjectData,
   adminBulkDeleteQuestionsData,
   adminBulkUpdateQuestionStatusData,
+  adminDeleteMessageData,
   adminDeleteQuestionData,
   adminDeleteTopicData,
+  adminFetchMessagesData,
   adminImportCsvData,
   adminRestoreDemoQuestionsData,
   adminSaveAdministratorData,
-  adminSaveDepartmentData,
+  adminSaveDepartmentWithMetadataData,
   adminSaveExamConfigData,
   adminSaveQuestionData,
   adminSaveSettingsData,
   adminSearchReportsData,
   adminToggleDepartmentData,
   adminToggleSubjectData,
+  adminTransitionQuestionWorkflowData,
+  adminUpdateMessageStatusData,
   loadAdminOverviewData,
   type AdminOverviewData,
 } from '../services/cbtClient.ts';
+import {
+  AiQuestionGeneratorPanel,
+  DuplicateReviewPanel,
+  ReferenceBooksPanel,
+  SubjectEditInline,
+  TopicManagerInline,
+} from './AdminUpgradePanels.tsx';
 
 type AdminTab =
   | 'overview'
@@ -60,6 +79,7 @@ type AdminTab =
   | 'questions'
   | 'examination'
   | 'reports'
+  | 'messages'
   | 'security';
 
 interface AdminDashboardViewProps {
@@ -92,11 +112,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [newDeptFaculty, setNewDeptFaculty] = useState('');
   const [newDeptIbass, setNewDeptIbass] = useState('');
   const [newDeptSubs, setNewDeptSubs] = useState<string[]>(['eng', 'mth', 'phy', 'chm']);
+  const [newDeptGuidanceType, setNewDeptGuidanceType] = useState<CombinationGuidanceType>('general');
+  const [newDeptVerificationStatus, setNewDeptVerificationStatus] =
+    useState<CombinationVerificationStatus>('verified');
+  const [newDeptVerificationSource, setNewDeptVerificationSource] = useState('General Practice Guidance');
+  const [newDeptAcademicSession, setNewDeptAcademicSession] = useState('2026/2027');
+  const [newDeptVerificationDate, setNewDeptVerificationDate] = useState('');
+  const [newDeptNotes, setNewDeptNotes] = useState('');
+  const [deptSearch, setDeptSearch] = useState('');
+  const [deptFacultyFilter, setDeptFacultyFilter] = useState('all');
   const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
 
   const [newSubCode, setNewSubCode] = useState('');
   const [newSubName, setNewSubName] = useState('');
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
 
+  const [qSubPanel, setQSubPanel] = useState<'bank' | 'ai' | 'reference' | 'duplicates'>('bank');
   const [qFilterSubject, setQFilterSubject] = useState('all');
   const [qFilterStatus, setQFilterStatus] = useState('all');
   const [qSearch, setQSearch] = useState('');
@@ -145,8 +176,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [ownerBioSetting, setOwnerBioSetting] = useState('');
   const [contactInfoSetting, setContactInfoSetting] = useState('');
   const [ownerPhotoUrlSetting, setOwnerPhotoUrlSetting] = useState('');
+  const [ownerPhotoSizeSetting, setOwnerPhotoSizeSetting] = useState<OwnerPhotoSize>('medium');
   const [disclaimerTextSetting, setDisclaimerTextSetting] = useState('');
   const [retentionDays, setRetentionDays] = useState(90);
+  const [messages, setMessages] = useState<DirectMessageRecord[]>([]);
+  const [messageFilter, setMessageFilter] = useState<'all' | 'unread' | 'read'>('all');
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -179,9 +213,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       setOwnerBioSetting(overview.systemSettings.ownerBio ?? '');
       setContactInfoSetting(overview.systemSettings.contactInfo ?? '');
       setOwnerPhotoUrlSetting(overview.systemSettings.ownerPhotoUrl ?? '');
+      setOwnerPhotoSizeSetting(
+        overview.systemSettings.ownerPhotoSize === 'small' ||
+          overview.systemSettings.ownerPhotoSize === 'large'
+          ? overview.systemSettings.ownerPhotoSize
+          : 'medium',
+      );
       setDisclaimerTextSetting(overview.systemSettings.disclaimerText ?? '');
       setRetentionDays(overview.systemSettings.retentionDays);
       setReports(overview.recentResults);
+      setMessages(overview.directMessages ?? []);
       setLastRefreshedAt(new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       setSelectedQuestionIds((prev) => {
         if (prev.size === 0) return prev;
@@ -313,27 +354,89 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     return parseQuestionImportCsv(csvImportText, subjectCodeToId, csvStatusOverride, csvRowStatuses);
   }, [csvImportText, subjectCodeToId, csvStatusOverride, csvRowStatuses]);
 
+  const availableFaculties = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of data?.departments ?? []) {
+      if (d.faculty) set.add(d.faculty);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [data]);
+
+  const filteredDepartments = useMemo(() => {
+    if (!data) return [];
+    const term = deptSearch.trim().toLowerCase();
+    return data.departments.filter((d) => {
+      if (deptFacultyFilter !== 'all' && d.faculty !== deptFacultyFilter) return false;
+      if (!term) return true;
+      return d.name.toLowerCase().includes(term) || d.faculty.toLowerCase().includes(term);
+    });
+  }, [data, deptSearch, deptFacultyFilter]);
+
+  const resetDepartmentForm = () => {
+    setEditingDeptId(null);
+    setNewDeptName('');
+    setNewDeptFaculty('');
+    setNewDeptIbass('');
+    setNewDeptGuidanceType('general');
+    setNewDeptVerificationStatus('verified');
+    setNewDeptVerificationSource('General Practice Guidance');
+    setNewDeptAcademicSession('2026/2027');
+    setNewDeptVerificationDate('');
+    setNewDeptNotes('');
+  };
+
   // Handlers
   const handleSaveDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!idToken) return;
     try {
-      await adminSaveDepartmentData(idToken, editingDeptId, {
+      await adminSaveDepartmentWithMetadataData(idToken, editingDeptId, {
         name: newDeptName,
         faculty: newDeptFaculty,
         ibassReference: newDeptIbass,
         subjectIds: newDeptSubs,
         isActive: true,
+        guidanceType: newDeptGuidanceType,
+        verificationStatus: newDeptVerificationStatus,
+        verificationSource: newDeptVerificationSource.trim() || undefined,
+        academicSession: newDeptAcademicSession.trim() || undefined,
+        verificationDate: newDeptVerificationDate.trim() || undefined,
+        notes: newDeptNotes.trim() || undefined,
       });
-      setNewDeptName('');
-      setNewDeptFaculty('');
-      setNewDeptIbass('');
-      setEditingDeptId(null);
-      showToast('ok', editingDeptId ? 'Department updated.' : 'Department and IBASS combination created.');
+      const wasEdit = Boolean(editingDeptId);
+      resetDepartmentForm();
+      showToast('ok', wasEdit ? 'Department and combination updated.' : 'Department and combination created.');
       await loadAdminOverview(idToken);
       onCatalogUpdated();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to save department.');
+    }
+  };
+
+  const handleWorkflowTransition = async (q: QuestionFull, nextStatus: QuestionStatus) => {
+    if (!idToken) return;
+    setBusyAction(true);
+    try {
+      const checks =
+        nextStatus === 'approved' || nextStatus === 'published'
+          ? {
+              syllabusAligned: true,
+              singleCorrectAnswer: true,
+              clearWording: true,
+              noFabricatedReference: true,
+            }
+          : undefined;
+      await adminTransitionQuestionWorkflowData(idToken, q.id, {
+        nextStatus,
+        validationChecks: checks,
+      });
+      showToast('ok', `Moved question ${q.id} to ${nextStatus.toUpperCase()}.`);
+      await loadAdminOverview(idToken, true);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Workflow transition failed.');
+    } finally {
+      setBusyAction(false);
     }
   };
 
@@ -679,6 +782,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
         ownerBio: ownerBioSetting,
         contactInfo: contactInfoSetting,
         ownerPhotoUrl: ownerPhotoUrlSetting,
+        ownerPhotoSize: ownerPhotoSizeSetting,
         disclaimerText: disclaimerTextSetting,
         retentionDays,
       });
@@ -687,6 +791,41 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       onCatalogUpdated();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to save settings.');
+    }
+  };
+
+  const handleRefreshMessages = async () => {
+    if (!idToken) return;
+    try {
+      const res = await adminFetchMessagesData(idToken);
+      setMessages(res.messages);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to refresh messages.');
+    }
+  };
+
+  const handleToggleMessageStatus = async (msg: DirectMessageRecord) => {
+    if (!idToken) return;
+    const nextStatus = msg.status === 'unread' ? 'read' : 'unread';
+    try {
+      await adminUpdateMessageStatusData(idToken, msg.id, nextStatus);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, status: nextStatus } : m)),
+      );
+      showToast('ok', nextStatus === 'read' ? 'Message marked as read.' : 'Message marked as unread.');
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Unable to update message status.');
+    }
+  };
+
+  const handleDeleteMessage = async (msg: DirectMessageRecord) => {
+    if (!idToken) return;
+    try {
+      await adminDeleteMessageData(idToken, msg.id);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      showToast('ok', 'Message deleted from inbox.');
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Unable to delete message.');
     }
   };
 
@@ -711,7 +850,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           <div className="space-y-1.5">
             <h1 className="text-xl font-bold text-slate-900">Administrator Sign-In</h1>
             <p className="text-sm text-slate-600">
-              Sign in with your verified Google administrator account to manage IBASS departments,
+              Sign in with your verified Google administrator account to manage departments,
               question banks, mock exam settings, and practice reports.
             </p>
           </div>
@@ -746,6 +885,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   }
 
   const isSuperAdmin = data.admin.role === 'super_admin';
+  const unreadMessagesCount = messages.filter((m) => m.status === 'unread').length;
+  const filteredMessages = messages.filter((m) =>
+    messageFilter === 'all' ? true : m.status === messageFilter,
+  );
+  const adminPhotoPreviewClass =
+    ownerPhotoSizeSetting === 'small'
+      ? 'w-12 h-14'
+      : ownerPhotoSizeSetting === 'large'
+        ? 'w-20 h-24'
+        : 'w-16 h-20';
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -803,11 +952,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
         {(
           [
             { id: 'overview', label: 'Dashboard' },
-            { id: 'departments', label: 'Departments & IBASS' },
+            { id: 'departments', label: 'Departments & Comb.' },
             { id: 'subjects', label: 'Subjects' },
             { id: 'questions', label: 'Question Bank' },
             { id: 'examination', label: 'Exam Settings' },
             { id: 'reports', label: 'Practice Reports' },
+            {
+              id: 'messages',
+              label: unreadMessagesCount > 0 ? `Messages (${unreadMessagesCount})` : 'Messages',
+            },
             { id: 'security', label: 'Security & Logs' },
           ] as const
         ).map((tab) => (
@@ -818,7 +971,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
             aria-selected={activeTab === tab.id}
             onClick={() => {
               setActiveTab(tab.id);
-              if (idToken && (tab.id === 'overview' || tab.id === 'reports' || tab.id === 'security')) {
+              if (
+                idToken &&
+                (tab.id === 'overview' ||
+                  tab.id === 'reports' ||
+                  tab.id === 'messages' ||
+                  tab.id === 'security')
+              ) {
                 void loadAdminOverview(idToken, true);
               }
             }}
@@ -868,10 +1027,45 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                 {data.stats.activeDepartments}
               </p>
               <p className="text-xs text-slate-600 mt-1 font-mono-tabular">
-                {data.stats.activeSubjects} active subjects
+                {data.stats.activeSubjects} active / {data.stats.totalSubjects ?? data.subjects.length} subjects
               </p>
             </div>
           </div>
+
+          {data.stats.exposureAnalytics && (
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <p className="text-xs text-slate-500">Validation Queue</p>
+                <p className="text-2xl font-bold font-mono-tabular text-amber-800 mt-1">
+                  {data.stats.exposureAnalytics.validationQueueCount}
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <p className="text-xs text-slate-500">Duplicate Flags</p>
+                <p className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
+                  {data.stats.exposureAnalytics.duplicateCount}
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <p className="text-xs text-slate-500">Tracked Exposures</p>
+                <p className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
+                  {data.stats.exposureAnalytics.totalExposures}
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <p className="text-xs text-slate-500">Bank Coverage</p>
+                <p className="text-2xl font-bold font-mono-tabular text-emerald-800 mt-1">
+                  {data.stats.exposureAnalytics.coveragePercent}%
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <p className="text-xs text-slate-500">Rotated / Active</p>
+                <p className="text-2xl font-bold font-mono-tabular text-slate-900 mt-1">
+                  {data.stats.exposureAnalytics.rotatedAttempts} / {data.stats.exposureAnalytics.activeAttempts}
+                </p>
+              </div>
+            </div>
+          )}
 
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -962,7 +1156,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
         </div>
       )}
 
-      {/* TAB B: DEPARTMENTS & IBASS COMBINATIONS */}
+      {/* TAB B: DEPARTMENTS & COMBINATIONS */}
       {activeTab === 'departments' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
@@ -970,7 +1164,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
             className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4"
           >
             <h2 className="text-base font-bold text-slate-900">
-              {editingDeptId ? 'Edit Department & Combination' : 'Add Department (IBASS Mapping)'}
+              {editingDeptId ? 'Edit Department & Combination' : 'Add Department & Combination'}
             </h2>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Programme / Department Name</label>
@@ -995,12 +1189,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">JAMB IBASS Citation</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Reference Note</label>
               <input
                 type="text"
                 value={newDeptIbass}
                 onChange={(e) => setNewDeptIbass(e.target.value)}
-                placeholder="JAMB IBASS: English, Biology, Chemistry, Physics"
+                placeholder="General practice combination — confirm official requirements."
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -1033,6 +1227,66 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               ))}
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Guidance Type</label>
+                <select
+                  value={newDeptGuidanceType}
+                  onChange={(e) => setNewDeptGuidanceType(e.target.value as CombinationGuidanceType)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                >
+                  <option value="general">General Consistent Guidance</option>
+                  <option value="institution_varies">May Vary by Institution</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Verification Status</label>
+                <select
+                  value={newDeptVerificationStatus}
+                  onChange={(e) =>
+                    setNewDeptVerificationStatus(e.target.value as CombinationVerificationStatus)
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                >
+                  <option value="verified">Verified</option>
+                  <option value="varies_by_institution">May Vary by Institution</option>
+                  <option value="draft">Draft / Pending Review</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Verification Source</label>
+                <input
+                  type="text"
+                  value={newDeptVerificationSource}
+                  onChange={(e) => setNewDeptVerificationSource(e.target.value)}
+                  placeholder="General Practice Guidance"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Academic Session</label>
+                <input
+                  type="text"
+                  value={newDeptAcademicSession}
+                  onChange={(e) => setNewDeptAcademicSession(e.target.value)}
+                  placeholder="2026/2027"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Verification Date &amp; Institution Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={newDeptNotes}
+                  onChange={(e) => setNewDeptNotes(e.target.value)}
+                  placeholder="Note any special subject alternatives or institution-specific rules..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
             <div className="flex gap-2 pt-2">
               <button
                 type="submit"
@@ -1044,12 +1298,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               {editingDeptId && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingDeptId(null);
-                    setNewDeptName('');
-                    setNewDeptFaculty('');
-                    setNewDeptIbass('');
-                  }}
+                  onClick={resetDepartmentForm}
                   className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
                 >
                   Cancel
@@ -1059,26 +1308,54 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           </form>
 
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200">
+            <div className="px-5 py-4 border-b border-slate-200 space-y-3">
               <h2 className="text-base font-bold text-slate-900">
-                Configured Departments ({data.departments.length})
+                Configured Programmes ({filteredDepartments.length} of {data.departments.length})
               </h2>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="search"
+                  value={deptSearch}
+                  onChange={(e) => setDeptSearch(e.target.value)}
+                  placeholder="Search programmes or faculties..."
+                  className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <select
+                  aria-label="Filter programmes by faculty"
+                  value={deptFacultyFilter}
+                  onChange={(e) => setDeptFacultyFilter(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="all">All Faculties ({availableFaculties.length})</option>
+                  {availableFaculties.map((fac) => (
+                    <option key={fac} value={fac}>
+                      {fac}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
             <div className="divide-y divide-slate-200 max-h-[600px] overflow-y-auto">
-              {data.departments.map((dept) => {
+              {filteredDepartments.map((dept) => {
                 const comb = data.combinations.find((c) => c.departmentId === dept.id);
                 const subNames = (comb?.subjectIds ?? [])
                   .map((id) => data.subjects.find((s) => s.id === id)?.code ?? id)
                   .join(' · ');
                 return (
                   <div key={dept.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-0.5">
+                    <div className="space-y-0.5 flex-1 min-w-[200px]">
                       <p className="text-sm font-bold text-slate-900">
                         {dept.name}{' '}
                         <span className="text-xs font-normal text-slate-500">({dept.faculty})</span>
                       </p>
                       <p className="text-xs text-emerald-800 font-mono-tabular">{subNames}</p>
-                      <p className="text-xs text-slate-500">{dept.ibassReference}</p>
+                      <p className="text-xs text-slate-500">
+                        {dept.ibassReference}
+                        {comb?.guidanceType === 'institution_varies'
+                          ? ' · Institution-specific check required'
+                          : ''}
+                        {comb?.academicSession ? ` · ${comb.academicSession}` : ''}
+                      </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -1089,6 +1366,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                           setNewDeptFaculty(dept.faculty);
                           setNewDeptIbass(dept.ibassReference);
                           if (comb?.subjectIds.length === 4) setNewDeptSubs(comb.subjectIds);
+                          setNewDeptGuidanceType(comb?.guidanceType || 'general');
+                          setNewDeptVerificationStatus(comb?.verificationStatus || 'verified');
+                          setNewDeptVerificationSource(comb?.verificationSource || 'General Practice Guidance');
+                          setNewDeptAcademicSession(comb?.academicSession || '2026/2027');
+                          setNewDeptVerificationDate(comb?.verificationDate || '');
+                          setNewDeptNotes(comb?.notes || '');
                         }}
                         className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
@@ -1153,55 +1436,83 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           </form>
 
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
+            <div className="px-4 py-3 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+              <span className="font-semibold">Official UTME Subject Catalogue ({data.subjects.length})</span>
+              <span className="font-mono-tabular">
+                {data.subjects.filter((s) => s.isActive).length} active ·{' '}
+                {data.subjects.filter((s) => !s.isActive).length} inactive
+              </span>
+            </div>
             {data.subjects.map((sub) => {
               const subTopics = data.topics.filter((t) => t.subjectId === sub.id);
+              const isEditing = editingSubjectId === sub.id;
               return (
                 <div key={sub.id} className="p-4 space-y-2.5">
-                  <div className="flex items-center justify-between gap-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="text-sm font-bold text-slate-900">
-                        {sub.name} <span className="font-mono-tabular text-xs text-slate-500">({sub.code})</span>
+                        {sub.name}{' '}
+                        <span className="font-mono-tabular text-xs text-slate-500">({sub.code})</span>
                       </p>
                       <p className="text-xs text-slate-500">
                         {sub.isCompulsory ? 'Compulsory UTME Subject' : 'Elective UTME Subject'} ·{' '}
-                        {subTopics.length} topic(s)
+                        {sub.verificationStatus === 'active_bank'
+                          ? 'Active Question Bank'
+                          : sub.verificationStatus === 'verified_syllabus'
+                          ? 'Verified Syllabus'
+                          : 'Pending Review'}{' '}
+                        · {subTopics.length} topic(s)
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={sub.id === 'eng'}
-                      onClick={() => void handleToggleSubject(sub)}
-                      className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 ${
-                        sub.isActive
-                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : 'bg-slate-100 text-slate-600 border border-slate-300'
-                      }`}
-                    >
-                      {sub.isActive ? 'Active' : 'Inactive'}
-                    </button>
-                  </div>
-                  {subTopics.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {subTopics.map((topic) => (
-                        <span
-                          key={topic.id}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700"
-                        >
-                          <span>{topic.name}</span>
-                          {subTopics.length > 1 && (
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              aria-label={`Remove topic ${topic.name}`}
-                              onClick={() => void handleDeleteTopic(topic.id, topic.name)}
-                              className="text-slate-400 hover:text-red-700 cursor-pointer disabled:opacity-50"
-                            >
-                              ×
-                            </button>
-                          )}
-                        </span>
-                      ))}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingSubjectId(isEditing ? null : sub.id)}
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {isEditing ? 'Close' : 'Edit'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sub.id === 'eng'}
+                        onClick={() => void handleToggleSubject(sub)}
+                        className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60 ${
+                          sub.isActive
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border border-slate-300'
+                        }`}
+                      >
+                        {sub.isActive ? 'Active' : 'Inactive'}
+                      </button>
                     </div>
+                  </div>
+                  {isEditing && idToken && (
+                    <SubjectEditInline
+                      idToken={idToken}
+                      subject={sub}
+                      onSaved={async (msg) => {
+                        showToast('ok', msg);
+                        await loadAdminOverview(idToken, true);
+                        onCatalogUpdated();
+                      }}
+                      onError={(msg) => showToast('err', msg)}
+                      onCancel={() => setEditingSubjectId(null)}
+                    />
+                  )}
+                  {idToken && (
+                    <TopicManagerInline
+                      idToken={idToken}
+                      subjectId={sub.id}
+                      topics={subTopics}
+                      busyAction={busyAction}
+                      onDeleteTopic={handleDeleteTopic}
+                      onSaved={async (msg) => {
+                        showToast('ok', msg);
+                        await loadAdminOverview(idToken, true);
+                        onCatalogUpdated();
+                      }}
+                      onError={(msg) => showToast('err', msg)}
+                    />
                   )}
                 </div>
               );
@@ -1213,6 +1524,67 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       {/* TAB D: QUESTION BANK & CSV IMPORT */}
       {activeTab === 'questions' && (
         <div className="space-y-6">
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+            {(
+              [
+                { id: 'bank', label: 'Question Bank & CSV' },
+                { id: 'ai', label: 'AI Draft Generator' },
+                { id: 'reference', label: 'Reference Books' },
+                { id: 'duplicates', label: 'Duplicates & Similarity' },
+              ] as const
+            ).map((subTab) => (
+              <button
+                key={subTab.id}
+                type="button"
+                onClick={() => setQSubPanel(subTab.id)}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  qSubPanel === subTab.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {subTab.label}
+              </button>
+            ))}
+          </div>
+
+          {qSubPanel === 'ai' && idToken && (
+            <AiQuestionGeneratorPanel
+              idToken={idToken}
+              subjects={data.subjects}
+              topics={data.topics}
+              initialBooks={data.referenceBooks}
+              onGenerated={async (msg) => {
+                showToast('ok', msg);
+                await loadAdminOverview(idToken, true);
+              }}
+              onError={(msg) => showToast('err', msg)}
+            />
+          )}
+
+          {qSubPanel === 'reference' && idToken && (
+            <ReferenceBooksPanel
+              idToken={idToken}
+              initialBooks={data.referenceBooks}
+              subjects={data.subjects}
+              onUpdated={async (msg) => {
+                showToast('ok', msg);
+                await loadAdminOverview(idToken, true);
+              }}
+              onError={(msg) => showToast('err', msg)}
+            />
+          )}
+
+          {qSubPanel === 'duplicates' && idToken && (
+            <DuplicateReviewPanel
+              idToken={idToken}
+              subjects={data.subjects}
+              questions={data.questions}
+              onError={(msg) => showToast('err', msg)}
+            />
+          )}
+
+          {qSubPanel === 'bank' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Create / Edit Question Form */}
             <form
@@ -1322,6 +1694,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                   >
                     <option value="draft">Draft</option>
+                    <option value="validation">Validation</option>
                     <option value="approved">Approved</option>
                     <option value="published">Published</option>
                     <option value="archived">Archived</option>
@@ -1649,6 +2022,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                       <option value="all">All Statuses</option>
                       <option value="published">Published</option>
                       <option value="approved">Approved</option>
+                      <option value="validation">Validation</option>
                       <option value="draft">Draft</option>
                       <option value="archived">Archived</option>
                     </select>
@@ -1932,6 +2306,48 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                             </div>
                           </div>
                           <p className="text-sm text-slate-900 line-clamp-2">{q.stem}</p>
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {q.status === 'draft' && (
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleWorkflowTransition(q, 'validation')}
+                                className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                              >
+                                Send to Validation
+                              </button>
+                            )}
+                            {q.status === 'validation' && (
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleWorkflowTransition(q, 'approved')}
+                                className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {(q.status === 'approved' || (q.status === 'draft' && q.sourceType !== 'ai_generated')) && (
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleWorkflowTransition(q, 'published')}
+                                className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                              >
+                                Publish
+                              </button>
+                            )}
+                            {q.status !== 'archived' && (
+                              <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => void handleWorkflowTransition(q, 'archived')}
+                                className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                              >
+                                Archive
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))
@@ -1952,6 +2368,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               </div>
             </div>
           </div>
+          )}
 
           {previewQuestion && (
             <div
@@ -2251,17 +2668,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                         Owner Dedication / About Note (shown on Home page)
                       </label>
                       <span className="text-[11px] text-slate-500 font-mono-tabular">
-                        {ownerBioSetting.length}/400
+                        {ownerBioSetting.length}/2000
                       </span>
                     </div>
                     <textarea
                       id="setting-owner-bio"
-                      rows={3}
-                      maxLength={400}
+                      rows={6}
+                      maxLength={2000}
                       value={ownerBioSetting}
                       onChange={(e) => setOwnerBioSetting(e.target.value)}
                       placeholder="Write a personal note to students or describe your mission..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm resize-y"
                     />
                   </div>
                   <div>
@@ -2294,10 +2711,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                           src={ownerPhotoUrlSetting}
                           alt="Owner passport preview"
                           referrerPolicy="no-referrer"
-                          className="w-14 h-16 rounded-lg object-cover object-top border border-slate-200 shrink-0 bg-slate-100"
+                          className={`${adminPhotoPreviewClass} rounded-lg object-cover object-top border border-slate-200 shrink-0 bg-slate-100`}
                         />
                       ) : (
-                        <div className="w-14 h-16 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-[10px] text-slate-400 text-center px-1 shrink-0">
+                        <div
+                          className={`${adminPhotoPreviewClass} rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-[10px] text-slate-400 text-center px-1 shrink-0`}
+                        >
                           No Photo
                         </div>
                       )}
@@ -2324,6 +2743,34 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                             Remove Photo
                           </button>
                         )}
+                      </div>
+                    </div>
+                    <div className="space-y-1 pt-1">
+                      <span className="block text-[11px] font-semibold text-slate-600">
+                        Passport Photo Display Size (Home page)
+                      </span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            { id: 'small', label: 'Small' },
+                            { id: 'medium', label: 'Medium' },
+                            { id: 'large', label: 'Large' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={ownerPhotoSizeSetting === opt.id}
+                            onClick={() => setOwnerPhotoSizeSetting(opt.id)}
+                            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                              ownerPhotoSizeSetting === opt.id
+                                ? 'border-emerald-800 bg-emerald-800 text-white'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -2435,6 +2882,148 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB: DIRECT MESSAGES INBOX */}
+      {activeTab === 'messages' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Direct Messages Inbox</h2>
+              <p className="text-xs text-slate-600">
+                {messages.length} total message{messages.length === 1 ? '' : 's'} ·{' '}
+                {unreadMessagesCount} unread
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'all', label: `All (${messages.length})` },
+                  { id: 'unread', label: `Unread (${unreadMessagesCount})` },
+                  { id: 'read', label: `Read (${messages.length - unreadMessagesCount})` },
+                ] as const
+              ).map((flt) => (
+                <button
+                  key={flt.id}
+                  type="button"
+                  onClick={() => setMessageFilter(flt.id)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    messageFilter === flt.id
+                      ? 'border-emerald-800 bg-emerald-800 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {flt.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => void handleRefreshMessages()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {filteredMessages.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+              {messages.length === 0
+                ? 'No direct messages received yet.'
+                : 'No messages match the selected filter.'}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredMessages.map((msg) => {
+                const replyLink = msg.senderContact ? buildContactHref(msg.senderContact) : null;
+                const displayReply = replyLink?.isWhatsApp
+                  ? formatDisplayPhoneNumber(msg.senderContact)
+                  : msg.senderContact;
+                return (
+                  <article
+                    key={msg.id}
+                    className={`rounded-xl border p-5 space-y-3 ${
+                      msg.status === 'unread'
+                        ? 'border-emerald-300 bg-emerald-50/40'
+                        : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-bold text-slate-900">{msg.senderName}</h3>
+                          <span
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                              msg.status === 'unread'
+                                ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                                : 'border-slate-200 bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {msg.status === 'unread' ? 'Unread' : 'Read'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 font-mono-tabular">
+                          {new Date(msg.createdAt).toLocaleString('en-NG')}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {msg.senderContact &&
+                          (replyLink ? (
+                            <a
+                              href={replyLink.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              {replyLink.isWhatsApp
+                                ? `Reply on WhatsApp (${displayReply})`
+                                : displayReply}
+                            </a>
+                          ) : (
+                            <span className="text-xs text-slate-600 font-medium px-2">
+                              {msg.senderContact}
+                            </span>
+                          ))}
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleMessageStatus(msg)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          {msg.status === 'unread' ? (
+                            <>
+                              <MailOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                              Mark Read
+                            </>
+                          ) : (
+                            <>
+                              <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                              Mark Unread
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteMessage(msg)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap text-justify [hyphens:auto]">
+                      {msg.message}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </main>
