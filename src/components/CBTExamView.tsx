@@ -7,8 +7,11 @@ import {
   Clock,
   Flag,
   Grid,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   Send,
+  ShieldAlert,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -22,6 +25,7 @@ import type {
 import { computeRemainingSeconds } from '../utils/examLogic.ts';
 import { useQuestionCopyGuard } from '../utils/copyProtection.ts';
 import { resolveCbtKeyboardAction, stepQuestionIndex } from '../utils/keyboardNav.ts';
+import { useExamScreenGuard } from '../utils/screenGuard.ts';
 import { MOCK_QUESTION_HEADING } from '../utils/validation.ts';
 import {
   fetchServerTimeMs,
@@ -71,6 +75,14 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
   pendingQueueRef.current = pendingQueue;
   const inFlightSaveRef = useRef<Promise<void> | null>(null);
   const { notice: copyNotice, guardProps } = useQuestionCopyGuard(true);
+  const {
+    guard: screenGuard,
+    isFullscreen,
+    canFullscreen,
+    enterFullscreen,
+    exitFullscreen,
+    recheck: recheckScreen,
+  } = useExamScreenGuard(true);
 
   const currentQuestion = attempt.questions[currentIndex];
 
@@ -283,6 +295,7 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
     showConfirmModal,
     showMobileGrid,
     submitting,
+    screenLocked: screenGuard.blocked,
     updateAnswer,
     navigateQuestion,
     performSubmission,
@@ -292,6 +305,7 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
     showConfirmModal,
     showMobileGrid,
     submitting,
+    screenLocked: screenGuard.blocked,
     updateAnswer,
     navigateQuestion,
     performSubmission,
@@ -322,6 +336,7 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
           isMobileGridOpen: s.showMobileGrid,
           isSubmitting: s.submitting || submittingRef.current,
           hasCurrentQuestion: Boolean(s.currentQuestion),
+          isScreenLocked: s.screenLocked,
         },
       );
 
@@ -404,6 +419,12 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
       className="min-h-screen bg-slate-100 flex flex-col protect-question-content no-print-questions"
     >
       {/* Compact Sticky CBT Header (stays well below 15% mobile height cap) */}
+      <div
+        aria-hidden={screenGuard.blocked}
+        className={`flex-1 flex flex-col transition-[filter] duration-150 ${
+          screenGuard.blocked ? 'blur-xl pointer-events-none select-none' : ''
+        }`}
+      >
       <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -429,6 +450,22 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
               <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{formatCountdown(remainingSeconds)}</span>
             </div>
+
+            {canFullscreen && (
+              <button
+                type="button"
+                onClick={() => void (isFullscreen ? exitFullscreen() : enterFullscreen())}
+                title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen mode'}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen mode'}
+                className="hidden sm:inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 p-2 text-slate-200 transition-colors shrink-0 cursor-pointer"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
 
             <button
               type="button"
@@ -882,13 +919,68 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
         </div>
       )}
 
-      {copyNotice && (
+      {copyNotice && !screenGuard.blocked && (
         <div
           role="status"
           aria-live="polite"
           className="fixed bottom-4 right-4 z-50 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg"
         >
           {copyNotice}
+        </div>
+      )}
+      </div>
+
+      {/* Split-Screen / Window Focus Guard Overlay (Windows & Android) */}
+      {screenGuard.blocked && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          data-screen-lock="true"
+          aria-labelledby="screen-guard-title"
+          className="fixed inset-0 z-[60] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5 text-center shadow-2xl">
+            <div className="mx-auto w-14 h-14 rounded-2xl bg-red-100 border border-red-200 flex items-center justify-center">
+              <ShieldAlert className="w-7 h-7 text-red-700" aria-hidden="true" />
+            </div>
+
+            <div className="space-y-2">
+              <h2 id="screen-guard-title" className="text-xl font-bold text-slate-900">
+                {screenGuard.title}
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">{screenGuard.message}</p>
+            </div>
+
+            <div className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 font-mono-tabular text-sm font-bold text-emerald-300">
+              <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Timer Running: {formatCountdown(remainingSeconds)}</span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-1">
+              {canFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => void enterFullscreen()}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-800 hover:bg-emerald-900 px-5 py-3 text-sm font-semibold text-white transition-colors cursor-pointer"
+                >
+                  <Maximize2 className="w-4 h-4" aria-hidden="true" />
+                  <span>Enter Fullscreen &amp; Resume</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={recheckScreen}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-5 py-3 text-sm font-semibold text-slate-800 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                <span>Check Screen Again</span>
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-500">
+              All selected answers are safely saved while this screen is locked.
+            </p>
+          </div>
         </div>
       )}
     </div>

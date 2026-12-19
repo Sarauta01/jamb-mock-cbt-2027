@@ -4,9 +4,11 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
   Clock,
   KeyRound,
   MessageCircle,
+  Quote,
   Send,
   ShieldCheck,
   User,
@@ -103,10 +105,17 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
 
   const quickPickDepartments = useMemo(() => {
     const byKey = new Map(activeDepartments.map((d) => [normalizeLookupKey(d.name), d]));
-    return POPULAR_PROGRAMME_NAMES.map((name) => byKey.get(normalizeLookupKey(name))).filter(
+    const q = normalizeLookupKey(departmentInput);
+    const popular = POPULAR_PROGRAMME_NAMES.map((name) => byKey.get(normalizeLookupKey(name))).filter(
       (d): d is Department => Boolean(d),
     );
-  }, [activeDepartments]);
+    if (!q) return popular;
+    return popular.filter(
+      (d) =>
+        normalizeLookupKey(d.name).includes(q) ||
+        normalizeLookupKey(d.faculty).includes(q),
+    );
+  }, [activeDepartments, departmentInput]);
 
   const activeElectivePool = useMemo(
     () =>
@@ -132,9 +141,11 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
   }, [activeDepartments, departmentInput]);
 
   const groupedFilteredDepartments = useMemo(() => {
+    const popularIds = new Set(quickPickDepartments.map((d) => d.id));
     const groups: { faculty: string; items: Department[] }[] = [];
     const map = new Map<string, Department[]>();
     for (const dept of filteredDepartments) {
+      if (popularIds.has(dept.id)) continue;
       const fac = dept.faculty || 'General Programmes';
       const existing = map.get(fac);
       if (existing) {
@@ -146,7 +157,7 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
       }
     }
     return groups;
-  }, [filteredDepartments]);
+  }, [filteredDepartments, quickPickDepartments]);
 
   const selectedDepartment = useMemo(
     () => activeDepartments.find((d) => d.id === selectedDepartmentId) ?? null,
@@ -420,73 +431,102 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
               <label htmlFor="department-input" className="block text-sm font-semibold text-slate-800">
                 2. Department / Intended Programme
               </label>
-              <input
-                id="department-input"
-                name="departmentName"
-                type="text"
-                role="combobox"
-                aria-expanded={showDeptSuggestions}
-                aria-autocomplete="list"
-                aria-controls="department-suggestions-listbox"
-                autoComplete="off"
-                required
-                disabled={loadingCatalog}
-                value={departmentInput}
-                onFocus={() => setShowDeptSuggestions(true)}
-                onBlur={handleDepartmentBlur}
-                onChange={(e) => handleDepartmentInputChange(e.target.value)}
-                placeholder={
-                  loadingCatalog
-                    ? 'Loading verified programmes...'
-                    : 'Type or choose (e.g., Computer Science, Software Engineering)'
-                }
-                className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700 focus:border-emerald-700"
-              />
-              <p className="text-xs text-slate-500 text-justify [hyphens:auto]">
-                Formatting automatically polishes to professional Title Case (e.g., “Health Information Management”).
-                All {activeDepartments.length} catalogued programmes are searchable in the dropdown.
-              </p>
-
-              {quickPickDepartments.length > 0 && (
-                <div className="space-y-1 pt-0.5">
-                  <p className="text-[11px] font-medium text-slate-500">Popular programmes:</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {quickPickDepartments.map((dept) => {
-                      const isActive = dept.id === selectedDepartmentId;
-                      return (
-                        <button
-                          key={dept.id}
-                          type="button"
-                          onClick={() => handleSelectSuggestion(dept)}
-                          className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                            isActive
-                              ? 'border-emerald-800 bg-emerald-800 text-white'
-                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-900'
-                          }`}
-                        >
-                          {dept.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <div className="relative">
+                <input
+                  id="department-input"
+                  name="departmentName"
+                  type="text"
+                  role="combobox"
+                  aria-expanded={showDeptSuggestions}
+                  aria-autocomplete="list"
+                  aria-controls="department-suggestions-listbox"
+                  autoComplete="off"
+                  required
+                  disabled={loadingCatalog}
+                  value={departmentInput}
+                  onFocus={() => setShowDeptSuggestions(true)}
+                  onBlur={handleDepartmentBlur}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setShowDeptSuggestions(false);
+                    }
+                  }}
+                  onChange={(e) => handleDepartmentInputChange(e.target.value)}
+                  placeholder={
+                    loadingCatalog
+                      ? 'Loading verified programmes...'
+                      : 'Select or search your intended programme'
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-4 pr-11 py-3 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700 focus:border-emerald-700"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={loadingCatalog}
+                  aria-label="Toggle programme dropdown"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setShowDeptSuggestions((prev) => !prev);
+                  }}
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 hover:text-emerald-800 disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform duration-150 ${
+                      showDeptSuggestions ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
 
               {showDeptSuggestions && filteredDepartments.length > 0 && (
                 <div
                   id="department-suggestions-listbox"
                   role="listbox"
-                  className="absolute left-0 right-0 z-20 mt-1 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg"
+                  className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto editorial-scroll rounded-lg border border-slate-200 bg-white shadow-xl"
                 >
                   <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600">
-                    <span>Select a programme or keep typing for a custom entry</span>
+                    <span>Select a programme or type a custom entry</span>
                     <span className="font-mono-tabular">
-                      Showing {filteredDepartments.length} of {activeDepartments.length}
+                      {filteredDepartments.length} of {activeDepartments.length}
                     </span>
                   </div>
+
+                  {quickPickDepartments.length > 0 && (
+                    <div>
+                      <div className="sticky top-[29px] z-[5] bg-slate-100 border-y border-slate-200 px-3 py-1 text-[11px] font-semibold text-slate-800">
+                        Popular Programmes
+                      </div>
+                      <ul className="divide-y divide-slate-100">
+                        {quickPickDepartments.map((dept) => {
+                          const isSelected = dept.id === selectedDepartmentId;
+                          return (
+                            <li key={`pop-${dept.id}`} role="option" aria-selected={isSelected}>
+                              <button
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleSelectSuggestion(dept);
+                                }}
+                                className={`w-full text-left px-4 py-2.5 hover:bg-emerald-50 transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                                  isSelected ? 'bg-emerald-50 text-emerald-900' : 'text-slate-900'
+                                }`}
+                              >
+                                <span className="text-sm font-medium truncate">{dept.name}</span>
+                                <span className="text-[11px] text-slate-500 shrink-0">
+                                  {dept.faculty}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
                   {groupedFilteredDepartments.map((group) => (
                     <div key={group.faculty}>
-                      <div className="sticky top-[29px] z-[5] bg-emerald-50/95 border-y border-emerald-100 px-3 py-1 text-[11px] font-semibold text-emerald-900">
+                      <div className="sticky top-[29px] z-[5] bg-emerald-50 border-y border-emerald-200/70 px-3 py-1 text-[11px] font-semibold text-emerald-900">
                         {group.faculty}
                       </div>
                       <ul className="divide-y divide-slate-100">
@@ -501,10 +541,10 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
                                   handleSelectSuggestion(dept);
                                 }}
                                 className={`w-full text-left px-4 py-2 hover:bg-emerald-50 transition-colors cursor-pointer ${
-                                  isSelected ? 'bg-emerald-50/80' : ''
+                                  isSelected ? 'bg-emerald-50 text-emerald-900' : 'text-slate-900'
                                 }`}
                               >
-                                <p className="text-sm font-medium text-slate-900">{dept.name}</p>
+                                <p className="text-sm font-medium">{dept.name}</p>
                               </button>
                             </li>
                           );
@@ -671,7 +711,7 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
               <p className="text-lg font-bold text-slate-900 font-mono-tabular">
                 {examination.durationMinutes} mins
               </p>
-              <p className="text-xs text-slate-600 leading-relaxed text-justify [hyphens:auto]">
+              <p className="text-xs text-slate-600 leading-relaxed">
                 Continuous timer protected against clock tampering.
               </p>
             </div>
@@ -681,7 +721,7 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
                 Zero Registration
               </div>
               <p className="text-lg font-bold text-slate-900">Guest Access</p>
-              <p className="text-xs text-slate-600 leading-relaxed text-justify [hyphens:auto]">
+              <p className="text-xs text-slate-600 leading-relaxed">
                 No email, phone number, NIN, or payment required.
               </p>
             </div>
@@ -691,7 +731,7 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
                 Recovery Code
               </div>
               <p className="text-lg font-bold text-slate-900">Cross-Device</p>
-              <p className="text-xs text-slate-600 leading-relaxed text-justify [hyphens:auto]">
+              <p className="text-xs text-slate-600 leading-relaxed">
                 Save your code to view history on another device.
               </p>
             </div>
@@ -699,64 +739,59 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
         </div>
       </section>
 
-      {/* Platform Brand, Owner Passport & Disclaimer */}
+      {/* Platform Brand, Owner Passport, Dedication & Disclaimer */}
       <section className="space-y-6">
+        {/* Row 1: Compact Executive Owner Card + Dedicated Scrollable Dedication Message */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4">
-            <div className="space-y-4">
-              <div className="flex items-center gap-4">
-                {safeOwnerPhoto && !ownerPhotoFailed ? (
-                  <img
-                    src={safeOwnerPhoto}
-                    alt={`${ownerName} passport photograph`}
-                    referrerPolicy="no-referrer"
-                    onError={() => setOwnerPhotoFailed(true)}
-                    className={`${ownerPhotoClass} rounded-lg object-cover object-top border border-slate-200 shrink-0 bg-slate-100`}
-                  />
-                ) : (
-                  <div
-                    aria-label="Owner passport photo slot"
-                    className={`${ownerPhotoClass} rounded-lg border border-slate-200 bg-slate-100 text-slate-400 flex flex-col items-center justify-center shrink-0 text-center px-1`}
-                  >
-                    <User className="w-7 h-7 mb-1" aria-hidden="true" />
-                    <span className="text-[10px] font-medium leading-tight text-slate-500">
-                      Owner Portrait
-                    </span>
-                  </div>
-                )}
-
-                <div className="space-y-1 min-w-0">
-                  <h2 className="text-base font-bold text-slate-900">
-                    Platform Brand &amp; Ownership
-                  </h2>
-                  <p className="text-sm font-semibold text-emerald-900 truncate">
-                    {ownerName}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {systemSettings.platformName}
-                  </p>
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-5 shadow-xs">
+            <div className="flex items-center gap-4">
+              {safeOwnerPhoto && !ownerPhotoFailed ? (
+                <img
+                  src={safeOwnerPhoto}
+                  alt={`${ownerName} passport photograph`}
+                  referrerPolicy="no-referrer"
+                  onError={() => setOwnerPhotoFailed(true)}
+                  className={`${ownerPhotoClass} rounded-xl object-cover object-top border border-slate-200 shrink-0 bg-slate-100`}
+                />
+              ) : (
+                <div
+                  aria-label="Owner passport photo slot"
+                  className={`${ownerPhotoClass} rounded-xl border border-slate-200 bg-slate-100 text-slate-400 flex flex-col items-center justify-center shrink-0 text-center px-1`}
+                >
+                  <User className="w-7 h-7 mb-1" aria-hidden="true" />
+                  <span className="text-[10px] font-medium leading-tight text-slate-500">
+                    Owner Portrait
+                  </span>
                 </div>
-              </div>
-
-              {ownerBio && (
-                <blockquote className="border-l-2 border-emerald-700 bg-emerald-50/50 rounded-r-lg px-4 py-3 text-sm text-slate-700 leading-relaxed whitespace-pre-line text-justify [hyphens:auto]">
-                  {ownerBio}
-                </blockquote>
               )}
+
+              <div className="space-y-1 min-w-0">
+                <p className="text-xs font-semibold text-emerald-800">
+                  Platform Brand &amp; Ownership
+                </p>
+                <h2 className="text-lg font-bold text-slate-900 leading-snug truncate">
+                  {ownerName}
+                </h2>
+                <p className="text-xs text-slate-600 truncate">
+                  {systemSettings.platformName}
+                </p>
+              </div>
             </div>
 
-            <div className="space-y-3">
-              <dl className="divide-y divide-slate-100 border-t border-slate-100 text-xs">
-                <div className="py-2 flex items-center justify-between gap-4">
+            <div className="space-y-4">
+              <dl className="divide-y divide-slate-100 border-t border-slate-200/80 text-xs">
+                <div className="py-2.5 flex items-center justify-between gap-4">
                   <dt className="text-slate-500 font-medium">Brand Name</dt>
-                  <dd className="text-slate-900 font-semibold text-right">{systemSettings.platformName}</dd>
+                  <dd className="text-slate-900 font-semibold text-right">
+                    {systemSettings.platformName}
+                  </dd>
                 </div>
-                <div className="py-2 flex items-center justify-between gap-4">
+                <div className="py-2.5 flex items-center justify-between gap-4">
                   <dt className="text-slate-500 font-medium">Owned &amp; Operated By</dt>
                   <dd className="text-slate-900 font-semibold text-right">{ownerName}</dd>
                 </div>
                 {contactInfo && (
-                  <div className="py-2 flex items-center justify-between gap-4">
+                  <div className="py-2.5 flex items-center justify-between gap-4">
                     <dt className="text-slate-500 font-medium">
                       {contactLink?.isWhatsApp ? 'WhatsApp' : 'Contact'}
                     </dt>
@@ -765,7 +800,7 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
                     </dd>
                   </div>
                 )}
-                <div className="pt-2 flex items-center justify-between gap-4">
+                <div className="pt-2.5 flex items-center justify-between gap-4">
                   <dt className="text-slate-500 font-medium">Edition</dt>
                   <dd className="text-slate-900 font-mono-tabular text-right">
                     UTME {systemSettings.examYear} · Free Public Access
@@ -798,38 +833,73 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-7 flex flex-col gap-6 justify-between">
-            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-6 space-y-3">
-              <div className="flex items-center gap-2 text-amber-950">
-                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
-                <h2 className="text-base font-bold">Disclaimer Note</h2>
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-3 shadow-xs">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-800 flex items-center justify-center shrink-0">
+                  <Quote className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-slate-900 truncate">
+                    Dedication Message
+                  </h2>
+                  <p className="text-xs text-slate-500 truncate">
+                    A note from {ownerName} to candidates
+                  </p>
+                </div>
               </div>
-              <p className="text-sm text-amber-950/90 leading-relaxed text-justify [hyphens:auto]">
-                {disclaimerText}
-              </p>
-              <p className="text-xs text-amber-950 bg-amber-100/70 border border-amber-300/80 rounded-lg px-3.5 py-2.5 leading-relaxed text-justify [hyphens:auto]">
-                <strong>Official Source of Reference — IBASS:</strong> All subject combinations shown
-                on this portal are provided strictly for independent mock practice guidance. The
-                official <strong>JAMB Integrated Brochure and Syllabus System (IBASS)</strong> is
-                the sole authoritative source of reference and owner of official admission
-                requirements. Because requirements may differ across institutions, always confirm
-                your official combination directly from IBASS before UTME registration.
-              </p>
+              <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+                Scroll to read
+              </span>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
-              <h2 className="text-base font-bold text-slate-900">
-                Privacy Notice &amp; Data Retention Policy
-              </h2>
-              <p className="text-sm text-slate-600 leading-relaxed text-justify [hyphens:auto]">
-                We do not collect email addresses, phone numbers, National Identification Numbers (NIN),
-                school names, or passwords from students. Only your chosen display name/nickname,
-                selected department, practice answers, and hashed recovery code are stored so you can
-                review your own practice history for up to <strong>{systemSettings.retentionDays} days</strong>{' '}
-                in line with Nigeria Data Protection principles. All practice questions are clearly
-                marked as Mock Practice Only.
+            <div
+              tabIndex={0}
+              aria-label="Owner dedication message"
+              className="flex-1 min-h-[220px] max-h-[320px] overflow-y-auto editorial-scroll rounded-lg bg-slate-50 border border-slate-200/80 px-4 py-3.5 focus:outline-none focus:ring-2 focus:ring-emerald-700/40"
+            >
+              <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                {ownerBio}
               </p>
             </div>
+          </div>
+        </div>
+
+        {/* Row 2: Disclaimer Note + Privacy Policy */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          <div className="lg:col-span-7 bg-amber-50 border border-amber-200 rounded-xl p-6 space-y-3 shadow-xs">
+            <div className="flex items-center gap-2 text-amber-950">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+              <h2 className="text-base font-bold">Disclaimer Note</h2>
+            </div>
+            <p className="text-sm text-amber-950/90 leading-relaxed">
+              {disclaimerText}
+            </p>
+            <p className="text-xs text-amber-950 bg-amber-100/80 border border-amber-300/70 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              <strong>Official Source of Reference — IBASS:</strong> All subject combinations shown
+              on this portal are provided strictly for independent mock practice guidance. The
+              official <strong>JAMB Integrated Brochure and Syllabus System (IBASS)</strong> is
+              the sole authoritative source of reference and owner of official admission
+              requirements. Because requirements may differ across institutions, always confirm
+              your official combination directly from IBASS before UTME registration.
+            </p>
+          </div>
+
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-3 shadow-xs">
+            <div className="flex items-center gap-2 text-slate-900">
+              <ShieldCheck className="w-4 h-4 text-emerald-800 shrink-0" aria-hidden="true" />
+              <h2 className="text-base font-bold">
+                Privacy Notice &amp; Data Retention
+              </h2>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              We do not collect email addresses, phone numbers, National Identification Numbers (NIN),
+              school names, or passwords from students. Only your chosen display name/nickname,
+              selected department, practice answers, and hashed recovery code are stored so you can
+              review your own practice history for up to <strong>{systemSettings.retentionDays} days</strong>{' '}
+              in line with Nigeria Data Protection principles. All practice questions are clearly
+              marked as Mock Practice Only.
+            </p>
           </div>
         </div>
 

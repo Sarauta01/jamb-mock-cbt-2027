@@ -26,6 +26,7 @@ export interface CbtKeyboardContext {
   isMobileGridOpen: boolean;
   isSubmitting: boolean;
   hasCurrentQuestion: boolean;
+  isScreenLocked?: boolean;
 }
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
@@ -34,7 +35,7 @@ const NONE: CbtKeyboardAction = { type: 'none' };
 /**
  * Pure resolver for desktop/laptop CBT keyboard navigation shortcuts.
  * Supports uppercase & lowercase input while guarding against modifier chords,
- * auto-repeat, editable fields, unrelated dialogs, and mid-submission locks.
+ * auto-repeat, editable fields, unrelated dialogs, screen locks, and mid-submission locks.
  */
 export function resolveCbtKeyboardAction(
   event: CbtKeyboardEventLike,
@@ -51,6 +52,9 @@ export function resolveCbtKeyboardAction(
   // Never fire shortcuts while the user is typing in an editable element
   const tag = (event.targetTagName || '').toUpperCase();
   if (EDITABLE_TAGS.has(tag) || event.isContentEditable) return NONE;
+
+  // Block all keyboard shortcuts while split-screen/focus guard overlay is active
+  if (ctx.isScreenLocked) return NONE;
 
   // Block all keyboard shortcuts while final submission is in flight
   if (ctx.isSubmitting) return NONE;

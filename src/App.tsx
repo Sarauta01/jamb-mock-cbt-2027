@@ -278,8 +278,8 @@ export default function App() {
         )}
       </div>
 
-      <footer className="border-t border-slate-200 bg-white py-6 mt-12 no-print">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+      <footer className="border-t border-slate-200/90 bg-white py-6 mt-12 no-print">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-600">
           <p className="text-center sm:text-left">
             {systemSettings.platformName}
             {systemSettings.ownerName?.trim() ? ` · Operated by ${systemSettings.ownerName.trim()}` : ''}

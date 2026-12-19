@@ -25,13 +25,13 @@ export const TopNav: React.FC<TopNavProps> = ({ currentRoute, onNavigate, platfo
   };
 
   return (
-    <header className="sticky top-0 z-40 bg-white border-b border-slate-200 no-print">
+    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200/90 no-print">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
         {/* Zone 1: Single text element wordmark */}
         <button
           type="button"
           onClick={() => handleNav('home')}
-          className="text-lg font-bold tracking-tight text-emerald-950 whitespace-nowrap shrink-0 cursor-pointer text-left"
+          className="text-lg font-bold tracking-tight text-slate-900 hover:text-emerald-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer text-left"
         >
           {platformName}
         </button>

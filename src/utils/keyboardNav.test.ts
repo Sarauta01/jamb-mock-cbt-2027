@@ -127,4 +127,16 @@ test('blocks browser modifier chords, key repeat, editable targets, dialogs, and
     resolveCbtKeyboardAction({ key: 'A' }, { ...normalCtx, hasCurrentQuestion: false }),
     { type: 'none' },
   );
+
+  // Split-screen / focus guard lock blocks all exam shortcuts
+  for (const key of ['A', 'B', 'C', 'D', 'N', 'P', 'F', 'S', 'Y', 'R']) {
+    assert.deepEqual(
+      resolveCbtKeyboardAction({ key }, { ...normalCtx, isScreenLocked: true }),
+      { type: 'none' },
+    );
+    assert.deepEqual(
+      resolveCbtKeyboardAction({ key }, { ...confirmCtx, isScreenLocked: true }),
+      { type: 'none' },
+    );
+  }
 });
