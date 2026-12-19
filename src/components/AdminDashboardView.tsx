@@ -69,6 +69,13 @@ import {
   type AdminOverviewData,
 } from '../services/cbtClient.ts';
 import {
+  countAuditByCategory,
+  filterAuditLogs,
+  formatAuditActionLabel,
+  type AuditCategoryFilter,
+} from '../utils/adminActivity.ts';
+import { OwnerControlPanel } from './OwnerControlPanel.tsx';
+import {
   AiQuestionGeneratorPanel,
   DuplicateReviewPanel,
   ReferenceBooksPanel,
@@ -78,6 +85,7 @@ import {
 
 type AdminTab =
   | 'overview'
+  | 'owner'
   | 'departments'
   | 'subjects'
   | 'questions'
@@ -188,6 +196,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [siteLiveSetting, setSiteLiveSetting] = useState(true);
   const [maintenanceMessageSetting, setMaintenanceMessageSetting] = useState('');
   const [togglingSiteLive, setTogglingSiteLive] = useState(false);
+  const [refreshingData, setRefreshingData] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditCategory, setAuditCategory] = useState<AuditCategoryFilter>('all');
   const [messages, setMessages] = useState<DirectMessageRecord[]>([]);
   const [messageFilter, setMessageFilter] = useState<'all' | 'unread' | 'read'>('all');
 
@@ -205,11 +217,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     return unsub;
   }, []);
 
-  const loadAdminOverview = async (token: string, silent = false) => {
+  const loadAdminOverview = async (
+    token: string,
+    silent = false,
+    options?: { forceFresh?: boolean; rethrow?: boolean },
+  ) => {
     if (!silent) setLoadingData(true);
     setAuthError('');
     try {
-      const overview = await loadAdminOverviewData(token);
+      const overview = await loadAdminOverviewData(token, {
+        forceFresh: options?.forceFresh,
+      });
       setData(overview);
       setExamTitle(overview.examination.title);
       setExamDuration(overview.examination.durationMinutes);
@@ -245,12 +263,41 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
         return next;
       });
     } catch (err) {
+      if (options?.rethrow) {
+        throw err;
+      }
       if (!silent) {
         setAuthError(err instanceof Error ? err.message : 'Unable to load administrator dashboard.');
         setData(null);
       }
     } finally {
       if (!silent) setLoadingData(false);
+    }
+  };
+
+  const handleRefreshData = async () => {
+    if (refreshingData) return;
+    setRefreshingData(true);
+    try {
+      let token = idToken;
+      if (auth.currentUser) {
+        token = await auth.currentUser.getIdToken(true);
+        setIdToken(token);
+      }
+      if (!token) {
+        showToast('err', 'Your session expired. Please sign in again to refresh.');
+        return;
+      }
+      await loadAdminOverview(token, true, { forceFresh: true, rethrow: true });
+      onCatalogUpdated();
+      showToast('ok', 'All dashboard data refreshed.');
+    } catch (err) {
+      showToast(
+        'err',
+        err instanceof Error ? err.message : 'Unable to refresh data. Please try again.',
+      );
+    } finally {
+      setRefreshingData(false);
     }
   };
 
@@ -814,7 +861,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     try {
       const compressed = await compressPassportImageFile(file);
       setOwnerPhotoUrlSetting(compressed);
-      showToast('ok', 'Passport photo ready. Click "Save Brand & Settings" below to publish it.');
+      showToast(
+        'ok',
+        'Passport photo ready. Click "Save Owner Profile & Settings" to publish it.',
+      );
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to process image file.');
     }
@@ -823,6 +873,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const handleSaveSystemSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!idToken) return;
+    setSavingSettings(true);
     try {
       await adminSaveSettingsData(idToken, {
         platformName: platformNameSetting,
@@ -837,11 +888,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
         siteLive: siteLiveSetting,
         maintenanceMessage: maintenanceMessageSetting,
       });
-      showToast('ok', 'Platform branding, owner passport, disclaimer, and retention updated.');
-      await loadAdminOverview(idToken);
+      showToast('ok', 'Owner profile, branding, disclaimer, and system settings saved.');
+      await loadAdminOverview(idToken, true, { forceFresh: true });
       onCatalogUpdated();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to save settings.');
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -982,12 +1035,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const filteredMessages = messages.filter((m) =>
     messageFilter === 'all' ? true : m.status === messageFilter,
   );
-  const adminPhotoPreviewClass =
-    ownerPhotoSizeSetting === 'small'
-      ? 'w-12 h-14'
-      : ownerPhotoSizeSetting === 'large'
-        ? 'w-20 h-24'
-        : 'w-16 h-20';
+  const auditCategoryCounts = countAuditByCategory(data.auditLogs);
+  const filteredAuditLogs = filterAuditLogs(data.auditLogs, auditSearch, auditCategory);
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -1010,11 +1059,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           )}
           <button
             type="button"
-            onClick={() => idToken && void loadAdminOverview(idToken, true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            disabled={refreshingData}
+            onClick={() => void handleRefreshData()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-            Refresh Data
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            {refreshingData ? 'Refreshing...' : 'Refresh Data'}
           </button>
           <button
             type="button"
@@ -1045,6 +1098,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
         {(
           [
             { id: 'overview', label: 'Dashboard' },
+            { id: 'owner', label: 'Owner & Control' },
             { id: 'departments', label: 'Departments & Comb.' },
             { id: 'subjects', label: 'Subjects' },
             { id: 'questions', label: 'Question Bank' },
@@ -1067,11 +1121,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               if (
                 idToken &&
                 (tab.id === 'overview' ||
+                  tab.id === 'owner' ||
                   tab.id === 'reports' ||
                   tab.id === 'messages' ||
                   tab.id === 'security')
               ) {
-                void loadAdminOverview(idToken, true);
+                void loadAdminOverview(idToken, true, { forceFresh: true });
               }
             }}
             className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
@@ -1084,6 +1139,50 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           </button>
         ))}
       </div>
+
+      {/* TAB: OWNER & SYSTEM CONTROL */}
+      {activeTab === 'owner' && (
+        <OwnerControlPanel
+          data={data}
+          isSuperAdmin={isSuperAdmin}
+          refreshing={refreshingData}
+          lastRefreshedAt={lastRefreshedAt}
+          savingSettings={savingSettings}
+          togglingSiteLive={togglingSiteLive}
+          clearingPractice={clearingPractice}
+          confirmClearPractice={confirmClearPractice}
+          platformName={platformNameSetting}
+          examYear={examYearSetting}
+          ownerName={ownerNameSetting}
+          ownerBio={ownerBioSetting}
+          contactInfo={contactInfoSetting}
+          ownerPhotoUrl={ownerPhotoUrlSetting}
+          ownerPhotoSize={ownerPhotoSizeSetting}
+          disclaimerText={disclaimerTextSetting}
+          retentionDays={retentionDays}
+          siteLive={siteLiveSetting}
+          maintenanceMessage={maintenanceMessageSetting}
+          unreadMessagesCount={unreadMessagesCount}
+          onPlatformNameChange={setPlatformNameSetting}
+          onExamYearChange={setExamYearSetting}
+          onOwnerNameChange={setOwnerNameSetting}
+          onOwnerBioChange={setOwnerBioSetting}
+          onContactInfoChange={setContactInfoSetting}
+          onOwnerPhotoRemove={() => setOwnerPhotoUrlSetting('')}
+          onOwnerPhotoUpload={handleOwnerPassportUpload}
+          onOwnerPhotoSizeChange={setOwnerPhotoSizeSetting}
+          onDisclaimerTextChange={setDisclaimerTextSetting}
+          onRetentionDaysChange={setRetentionDays}
+          onMaintenanceMessageChange={setMaintenanceMessageSetting}
+          onSaveSettings={handleSaveSystemSettings}
+          onToggleSiteLive={(nextLive) => void handleToggleSiteLive(nextLive)}
+          onSaveMaintenanceMessage={() => void handleSaveMaintenanceMessage()}
+          onRefreshAll={() => void handleRefreshData()}
+          onSetConfirmClearPractice={setConfirmClearPractice}
+          onClearPracticeData={() => void handleClearPracticeData()}
+          onNavigateTab={(tab) => setActiveTab(tab)}
+        />
+      )}
 
       {/* TAB A: OVERVIEW */}
       {activeTab === 'overview' && (
@@ -2903,311 +3002,174 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       {/* TAB G: SECURITY, RBAC & AUDIT LOGS */}
       {activeTab === 'security' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-5 space-y-6">
+          <div className="lg:col-span-4 space-y-6">
             {isSuperAdmin ? (
-              <>
-                <form
-                  onSubmit={handleAddAdmin}
-                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5"
-                >
+              <form
+                onSubmit={handleAddAdmin}
+                className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5"
+              >
+                <div className="space-y-0.5">
                   <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                     <UserPlus className="w-4 h-4 text-emerald-800" aria-hidden="true" />
                     Manage Administrator Roles
                   </h2>
-                  <input
-                    type="email"
-                    required
-                    value={newAdminEmail}
-                    onChange={(e) => setNewAdminEmail(e.target.value)}
-                    placeholder="Verified Google email"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={newAdminName}
-                    onChange={(e) => setNewAdminName(e.target.value)}
-                    placeholder="Full Name"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                  <select
-                    value={newAdminRole}
-                    onChange={(e) =>
-                      setNewAdminRole(e.target.value as 'content_manager' | 'super_admin')
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  >
-                    <option value="content_manager">Content Manager</option>
-                    <option value="super_admin">Super Administrator</option>
-                  </select>
-                  <button
-                    type="submit"
-                    className="w-full rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
-                  >
-                    Save Administrator
-                  </button>
-                </form>
-
-                <form
-                  onSubmit={handleSaveSystemSettings}
-                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+                  <p className="text-xs text-slate-600">
+                    Grant or update access for Content Managers and Super Administrators.
+                  </p>
+                </div>
+                <input
+                  type="email"
+                  required
+                  value={newAdminEmail}
+                  onChange={(e) => setNewAdminEmail(e.target.value)}
+                  placeholder="Verified Google email"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={newAdminName}
+                  onChange={(e) => setNewAdminName(e.target.value)}
+                  placeholder="Full Name"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <select
+                  value={newAdminRole}
+                  onChange={(e) =>
+                    setNewAdminRole(e.target.value as 'content_manager' | 'super_admin')
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
-                  <h2 className="text-base font-bold text-slate-900">
-                    Platform Brand, Owner Info &amp; Retention
-                  </h2>
-                  <div>
-                    <label
-                      htmlFor="setting-platform-name"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Platform / Brand Name
-                    </label>
-                    <input
-                      id="setting-platform-name"
-                      type="text"
-                      required
-                      minLength={3}
-                      maxLength={120}
-                      value={platformNameSetting}
-                      onChange={(e) => setPlatformNameSetting(e.target.value)}
-                      placeholder="e.g., Isyaku UTME Mock CBT"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="setting-owner-name"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Owner / Organization Name
-                    </label>
-                    <input
-                      id="setting-owner-name"
-                      type="text"
-                      maxLength={120}
-                      value={ownerNameSetting}
-                      onChange={(e) => setOwnerNameSetting(e.target.value)}
-                      placeholder="e.g., Isyaku Academic Portal"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <label
-                        htmlFor="setting-owner-bio"
-                        className="block text-xs font-semibold text-slate-700"
-                      >
-                        Owner Dedication / About Note (shown on Home page)
-                      </label>
-                      <span className="text-[11px] text-slate-500 font-mono-tabular">
-                        {ownerBioSetting.length}/2000
-                      </span>
-                    </div>
-                    <textarea
-                      id="setting-owner-bio"
-                      rows={6}
-                      maxLength={2000}
-                      value={ownerBioSetting}
-                      onChange={(e) => setOwnerBioSetting(e.target.value)}
-                      placeholder="Write a personal note to students or describe your mission..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm resize-y"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="setting-contact-info"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Public Contact Info (optional)
-                    </label>
-                    <input
-                      id="setting-contact-info"
-                      type="text"
-                      maxLength={160}
-                      value={contactInfoSetting}
-                      onChange={(e) => setContactInfoSetting(e.target.value)}
-                      placeholder="e.g., support@yourdomain.com or WhatsApp"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="space-y-2 pt-1">
-                    <label
-                      htmlFor="setting-owner-photo-upload"
-                      className="block text-xs font-semibold text-slate-700"
-                    >
-                      Owner Passport Photograph (shown on Home page)
-                    </label>
-                    <div className="flex items-center gap-3">
-                      {ownerPhotoUrlSetting ? (
-                        <img
-                          src={ownerPhotoUrlSetting}
-                          alt="Owner passport preview"
-                          referrerPolicy="no-referrer"
-                          className={`${adminPhotoPreviewClass} rounded-lg object-cover object-top border border-slate-200 shrink-0 bg-slate-100`}
-                        />
-                      ) : (
-                        <div
-                          className={`${adminPhotoPreviewClass} rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center text-[10px] text-slate-400 text-center px-1 shrink-0`}
-                        >
-                          No Photo
-                        </div>
-                      )}
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label
-                          htmlFor="setting-owner-photo-upload"
-                          className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
-                        >
-                          Upload Passport Photo
-                        </label>
-                        <input
-                          id="setting-owner-photo-upload"
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp,image/*"
-                          onChange={handleOwnerPassportUpload}
-                          className="sr-only"
-                        />
-                        {ownerPhotoUrlSetting && (
-                          <button
-                            type="button"
-                            onClick={() => setOwnerPhotoUrlSetting('')}
-                            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer"
-                          >
-                            Remove Photo
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <div className="space-y-1 pt-1">
-                      <span className="block text-[11px] font-semibold text-slate-600">
-                        Passport Photo Display Size (Home page)
-                      </span>
-                      <div className="grid grid-cols-3 gap-2">
-                        {(
-                          [
-                            { id: 'small', label: 'Small' },
-                            { id: 'medium', label: 'Medium' },
-                            { id: 'large', label: 'Large' },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            aria-pressed={ownerPhotoSizeSetting === opt.id}
-                            onClick={() => setOwnerPhotoSizeSetting(opt.id)}
-                            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                              ownerPhotoSizeSetting === opt.id
-                                ? 'border-emerald-800 bg-emerald-800 text-white'
-                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="setting-disclaimer-text"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Disclaimer Note (shown on Home page)
-                    </label>
-                    <textarea
-                      id="setting-disclaimer-text"
-                      rows={3}
-                      maxLength={600}
-                      value={disclaimerTextSetting}
-                      onChange={(e) => setDisclaimerTextSetting(e.target.value)}
-                      placeholder="Non-affiliation and practice-only disclaimer text..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label
-                        htmlFor="setting-exam-year"
-                        className="block text-xs font-semibold text-slate-700 mb-1"
-                      >
-                        Exam Year
-                      </label>
-                      <input
-                        id="setting-exam-year"
-                        type="number"
-                        min={2024}
-                        max={2035}
-                        value={examYearSetting}
-                        onChange={(e) => setExamYearSetting(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="setting-retention-days"
-                        className="block text-xs font-semibold text-slate-700 mb-1"
-                      >
-                        Retention (Days)
-                      </label>
-                      <input
-                        id="setting-retention-days"
-                        type="number"
-                        min={1}
-                        max={365}
-                        value={retentionDays}
-                        onChange={(e) => setRetentionDays(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono-tabular"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
-                  >
-                    Save Brand &amp; Settings
-                  </button>
-                </form>
-              </>
+                  <option value="content_manager">Content Manager</option>
+                  <option value="super_admin">Super Administrator</option>
+                </select>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+                >
+                  Save Administrator
+                </button>
+              </form>
             ) : (
               <div className="bg-white border border-slate-200 rounded-xl p-5 text-sm text-slate-600">
-                Only Super Administrators can add administrators or modify global retention settings.
+                Only Super Administrators can assign or update administrator roles.
               </div>
             )}
 
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
-              <h3 className="text-sm font-bold text-slate-900">Authorized Administrators</h3>
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900">Authorized Administrators</h3>
+                <span className="text-xs font-mono-tabular text-slate-500">
+                  {data.administrators.length} total
+                </span>
+              </div>
               <ul className="divide-y divide-slate-200 text-sm">
                 {data.administrators.map((a) => (
-                  <li key={a.email} className="py-2 flex items-center justify-between gap-2">
-                    <div>
-                      <p className="font-medium text-slate-900">{a.displayName}</p>
-                      <p className="text-xs text-slate-500">{a.email}</p>
+                  <li key={a.email} className="py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-900 truncate">{a.displayName}</p>
+                      <p className="text-xs text-slate-500 truncate">{a.email}</p>
                     </div>
-                    <span className="text-xs font-mono-tabular text-emerald-800">{a.role}</span>
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold shrink-0 ${
+                        a.role === 'super_admin'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          : 'border-slate-200 bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {a.role === 'super_admin' ? 'Super Admin' : 'Content Mgr'}
+                    </span>
                   </li>
                 ))}
               </ul>
             </div>
           </div>
 
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200">
-              <h2 className="text-base font-bold text-slate-900">Audit Logs</h2>
+          <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">Security Audit Logs</h2>
+                  <p className="text-xs text-slate-600">
+                    Showing {filteredAuditLogs.length} of {data.auditLogs.length} recorded event{data.auditLogs.length === 1 ? '' : 's'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={refreshingData}
+                  onClick={() => void handleRefreshData()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  Refresh Logs
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search
+                  className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Search by action, summary, or actor email..."
+                  aria-label="Search audit logs"
+                  className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: `All (${auditCategoryCounts.all})` },
+                    { id: 'settings', label: `Settings (${auditCategoryCounts.settings})` },
+                    { id: 'security', label: `Roles (${auditCategoryCounts.security})` },
+                    { id: 'questions', label: `Questions (${auditCategoryCounts.questions})` },
+                    { id: 'curriculum', label: `Curriculum (${auditCategoryCounts.curriculum})` },
+                    { id: 'exams', label: `Exams & Data (${auditCategoryCounts.exams})` },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setAuditCategory(cat.id)}
+                    className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                      auditCategory === cat.id
+                        ? 'border-emerald-800 bg-emerald-800 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="divide-y divide-slate-200 max-h-[540px] overflow-y-auto">
-              {data.auditLogs.length === 0 ? (
+
+            <div className="divide-y divide-slate-200 max-h-[600px] overflow-y-auto">
+              {filteredAuditLogs.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-500">
-                  No administrative audit events recorded yet.
+                  {data.auditLogs.length === 0
+                    ? 'No administrative audit events recorded yet.'
+                    : 'No audit events match your search or category filter.'}
                 </div>
               ) : (
-                data.auditLogs.map((log) => (
-                  <div key={log.id} className="p-4 text-sm space-y-1">
-                    <div className="flex items-center justify-between text-xs text-slate-500 font-mono-tabular">
-                      <span>{log.action}</span>
+                filteredAuditLogs.map((log) => (
+                  <div key={log.id} className="p-4 text-sm space-y-1 hover:bg-slate-50/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 font-mono-tabular">
+                      <span className="font-semibold text-emerald-900">
+                        {formatAuditActionLabel(log.action)}
+                      </span>
                       <span>{new Date(log.createdAt).toLocaleString('en-NG')}</span>
                     </div>
                     <p className="text-slate-900">{log.summary}</p>
                     <p className="text-xs text-slate-500">
-                      Actor: {log.actorEmail} ({log.actorRole})
+                      Actor: {log.actorEmail} ({log.actorRole === 'super_admin' ? 'Super Admin' : 'Content Manager'})
+                      {log.targetCollection ? ` · Target: ${log.targetCollection}` : ''}
                     </p>
                   </div>
                 ))

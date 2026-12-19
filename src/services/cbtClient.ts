@@ -578,7 +578,7 @@ function buildStaticQuestionKeyMap(extraKeys: Record<string, QuestionKey> = {}):
 export async function fetchCatalogData(): Promise<CatalogResponse> {
   void flushPendingFirestoreSyncs().catch(() => undefined);
   if (await isBackendAvailable()) {
-    const res = await fetch('/api/catalog');
+    const res = await fetch('/api/catalog', { cache: 'no-store' });
     if (!res.ok) throw new Error('Failed to load examination catalog.');
     const serverCatalog = (await res.json()) as CatalogResponse;
     try {
@@ -1112,6 +1112,7 @@ async function verifyStaticAdmin(): Promise<{
 
 async function adminFetchServer(token: string, url: string, options: RequestInit = {}) {
   const res = await fetch(url, {
+    cache: 'no-store',
     ...options,
     headers: {
       'Content-Type': 'application/json',
@@ -1458,11 +1459,18 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
   };
 }
 
-export async function loadAdminOverviewData(token: string): Promise<AdminOverviewData> {
+export async function loadAdminOverviewData(
+  token: string,
+  options?: { forceFresh?: boolean },
+): Promise<AdminOverviewData> {
+  const forceFresh = Boolean(options?.forceFresh);
   void flushPendingFirestoreSyncs().catch(() => undefined);
 
-  if (await isBackendAvailable()) {
-    const serverOverview = (await adminFetchServer(token, '/api/admin/overview')) as AdminOverviewData;
+  if (await isBackendAvailable(forceFresh)) {
+    const overviewUrl = forceFresh
+      ? `/api/admin/overview?_t=${Date.now()}`
+      : '/api/admin/overview';
+    const serverOverview = (await adminFetchServer(token, overviewUrl)) as AdminOverviewData;
     const serverQuestionIds = new Set(serverOverview.questions.map((q) => q.id));
     const serverHiddenSeedCount = SEED_QUESTIONS.filter((s) => !serverQuestionIds.has(s.id)).length;
 

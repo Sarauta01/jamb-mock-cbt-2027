@@ -9,6 +9,8 @@ import type {
   SystemSettings,
   Topic,
 } from '../types/cbt.ts';
+import { ADDITIONAL_QUESTIONS_A, ADDITIONAL_TOPICS_A } from './additionalSubjectsA.ts';
+import { ADDITIONAL_QUESTIONS_B, ADDITIONAL_TOPICS_B } from './additionalSubjectsB.ts';
 
 const SEED_ISO = '2026-12-01T00:00:00.000Z';
 const VERIFIED_DATE = '2026-12-01';
@@ -29,19 +31,19 @@ export const SEED_SUBJECTS: Subject[] = [
   { id: 'acc', code: 'ACC', name: 'Principles of Accounts', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Principles of Accounts syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
   { id: 'agr', code: 'AGR', name: 'Agricultural Science', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Agricultural Science syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
   { id: 'geo', code: 'GEO', name: 'Geography', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Geography syllabus.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  // 12 Additional Official JAMB UTME Catalogue Entries (Inactive until verified & populated with 40+ questions)
-  { id: 'arb', code: 'ARB', name: 'Arabic', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'art', code: 'ART', name: 'Art', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'cmp', code: 'CMP', name: 'Computer Studies', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until verified question bank reaches 40 published questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'fre', code: 'FRE', name: 'French', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'hau', code: 'HAU', name: 'Hausa', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'his', code: 'HIS', name: 'History', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'hec', code: 'HEC', name: 'Home Economics', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'igb', code: 'IGB', name: 'Igbo', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'irs', code: 'IRS', name: 'Islamic Studies', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'mus', code: 'MUS', name: 'Music', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'phe', code: 'PHE', name: 'Physical and Health Education', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
-  { id: 'yor', code: 'YOR', name: 'Yoruba', isCompulsory: false, isActive: false, syllabusVerified: false, verificationStatus: 'pending_review', syllabusNote: 'Official JAMB syllabus subject. Kept inactive until question bank and syllabus review are completed.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  // 12 Additional Official JAMB UTME Subjects (Active with 40 distinct practice questions each)
+  { id: 'arb', code: 'ARB', name: 'Arabic', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Arabic syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'art', code: 'ART', name: 'Art', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Art syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'cmp', code: 'CMP', name: 'Computer Studies', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Computer Studies syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'fre', code: 'FRE', name: 'French', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME French syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'hau', code: 'HAU', name: 'Hausa', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Hausa syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'his', code: 'HIS', name: 'History', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME History syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'hec', code: 'HEC', name: 'Home Economics', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Home Economics syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'igb', code: 'IGB', name: 'Igbo', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Igbo syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'irs', code: 'IRS', name: 'Islamic Studies', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Islamic Studies syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'mus', code: 'MUS', name: 'Music', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Music syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'phe', code: 'PHE', name: 'Physical and Health Education', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Physical and Health Education syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
+  { id: 'yor', code: 'YOR', name: 'Yoruba', isCompulsory: false, isActive: true, syllabusVerified: true, verificationStatus: 'active_bank', syllabusNote: 'Standard JAMB UTME Yoruba syllabus with 40 published practice questions.', createdAt: SEED_ISO, updatedAt: SEED_ISO },
 ];
 
 export const SEED_TOPICS: Topic[] = [
@@ -65,6 +67,8 @@ export const SEED_TOPICS: Topic[] = [
   { id: 'top_acc_ledger', subjectId: 'acc', name: 'Financial Accounting Principles', subtopics: ['Double Entry', 'Trial Balance', 'Final Accounts', 'Control Accounts'], isActive: true, createdAt: SEED_ISO },
   { id: 'top_agr_soil', subjectId: 'agr', name: 'Soil Science and Crop Production', subtopics: ['Soil Formation', 'Crop Husbandry', 'Animal Science', 'Agricultural Economics'], isActive: true, createdAt: SEED_ISO },
   { id: 'top_geo_phys', subjectId: 'geo', name: 'Physical and Human Geography', subtopics: ['Map Reading', 'Landforms', 'Climatology', 'Population & Settlement'], isActive: true, createdAt: SEED_ISO },
+  ...ADDITIONAL_TOPICS_A,
+  ...ADDITIONAL_TOPICS_B,
 ];
 
 export const SEED_DEPARTMENTS: Department[] = [
@@ -873,4 +877,6 @@ export const SEED_QUESTIONS: QuestionFull[] = [
     'Climatology & Landforms',
     'Map & Time Calculation',
   ]),
+  ...ADDITIONAL_QUESTIONS_A,
+  ...ADDITIONAL_QUESTIONS_B,
 ];
