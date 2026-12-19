@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatProfessionalTitleCase, normalizeLookupKey } from './textFormat';
+import {
+  filterAndRankDepartments,
+  formatProfessionalTitleCase,
+  normalizeLookupKey,
+} from './textFormat';
 
 test('formatProfessionalTitleCase converts mixed casing to professional Title Case', () => {
   assert.equal(
@@ -41,4 +45,25 @@ test('formatProfessionalTitleCase converts mixed casing to professional Title Ca
 test('normalizeLookupKey strips punctuation and collapses whitespace', () => {
   assert.equal(normalizeLookupKey('Health Information Management!'), 'health information management');
   assert.equal(normalizeLookupKey('Law (LL.B)'), 'law ll b');
+});
+
+test('filterAndRankDepartments ranks prefix matches, multi-word queries, and acronyms accurately', () => {
+  const sample = [
+    { name: 'Biochemistry', faculty: 'Sciences' },
+    { name: 'Computer Science', faculty: 'Computing' },
+    { name: 'Computer Engineering', faculty: 'Engineering' },
+    { name: 'Health Information Management', faculty: 'Medical and Health Sciences' },
+    { name: 'Medical Laboratory Science', faculty: 'Medical and Health Sciences' },
+    { name: 'Medicine and Surgery', faculty: 'Medical and Health Sciences' },
+    { name: 'Law (LL.B)', faculty: 'Law' },
+  ];
+
+  assert.equal(filterAndRankDepartments(sample, 'med')[0].name, 'Medical Laboratory Science');
+  assert.equal(filterAndRankDepartments(sample, 'med surg')[0].name, 'Medicine and Surgery');
+  assert.equal(filterAndRankDepartments(sample, 'him')[0].name, 'Health Information Management');
+  assert.equal(filterAndRankDepartments(sample, 'mls')[0].name, 'Medical Laboratory Science');
+  assert.equal(filterAndRankDepartments(sample, 'health management')[0].name, 'Health Information Management');
+  assert.equal(filterAndRankDepartments(sample, 'cs')[0].name, 'Computer Science');
+  assert.equal(filterAndRankDepartments(sample, 'llb')[0].name, 'Law (LL.B)');
+  assert.equal(filterAndRankDepartments(sample, '').length, sample.length);
 });

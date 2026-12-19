@@ -23,6 +23,7 @@ export const MAX_LENGTHS = {
   contactInfo: 160,
   ownerPhotoUrl: 80000,
   disclaimerText: 600,
+  maintenanceMessage: 400,
   messageSenderName: 80,
   messageSenderContact: 120,
   messageBody: 280,
@@ -272,6 +273,8 @@ export interface SystemSettingsPatch {
   platformName?: unknown;
   examYear?: unknown;
   retentionDays?: unknown;
+  siteLive?: unknown;
+  maintenanceMessage?: unknown;
   ownerName?: unknown;
   ownerBio?: unknown;
   contactInfo?: unknown;
@@ -368,6 +371,16 @@ export function normalizeSystemSettingsUpdate(
       ? patch.disclaimerText.trim().slice(0, MAX_LENGTHS.disclaimerText)
       : (current.disclaimerText ?? '');
 
+  const nextSiteLive =
+    typeof patch.siteLive === 'boolean'
+      ? patch.siteLive
+      : current.siteLive !== false;
+
+  const nextMaintenanceMessage =
+    typeof patch.maintenanceMessage === 'string'
+      ? patch.maintenanceMessage.trim().slice(0, MAX_LENGTHS.maintenanceMessage)
+      : (current.maintenanceMessage ?? '');
+
   return {
     settings: {
       ...current,
@@ -376,6 +389,8 @@ export function normalizeSystemSettingsUpdate(
       examYear: nextExamYear,
       retentionDays: nextRetentionDays,
       isPublic: true,
+      siteLive: nextSiteLive,
+      maintenanceMessage: nextMaintenanceMessage,
       ownerName: nextOwnerName,
       ownerBio: nextOwnerBio,
       contactInfo: nextContactInfo,

@@ -1,17 +1,20 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
   KeyRound,
   MessageCircle,
   Quote,
+  Search,
   Send,
   ShieldCheck,
   User,
+  X,
 } from 'lucide-react';
 import type {
   Department,
@@ -23,7 +26,11 @@ import type {
 } from '../types/cbt.ts';
 import { submitDirectMessageData } from '../services/cbtClient.ts';
 import { resolveCombinationSubjects } from '../utils/examLogic.ts';
-import { formatProfessionalTitleCase, normalizeLookupKey } from '../utils/textFormat.ts';
+import {
+  filterAndRankDepartments,
+  formatProfessionalTitleCase,
+  normalizeLookupKey,
+} from '../utils/textFormat.ts';
 import {
   buildContactHref,
   MAX_LENGTHS,
@@ -48,6 +55,32 @@ const OWNER_PHOTO_SIZE_CLASSES: Record<OwnerPhotoSize, string> = {
   medium: 'w-24 h-28',
   large: 'w-32 h-40',
 };
+
+function renderHighlightedMatch(text: string, rawQuery: string): React.ReactNode {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return text;
+  const tokens = trimmed
+    .split(/\s+/)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .filter((t) => t.length >= 1);
+  if (tokens.length === 0) return text;
+  const regex = new RegExp(`(${tokens.join('|')})`, 'gi');
+  const parts = text.split(regex);
+  const lowerTokens = new Set(trimmed.toLowerCase().split(/\s+/).filter(Boolean));
+  return parts.map((part, idx) =>
+    lowerTokens.has(part.toLowerCase()) ||
+    tokens.some((tok) => new RegExp(`^${tok}$`, 'i').test(part)) ? (
+      <mark
+        key={idx}
+        className="bg-emerald-100/90 text-emerald-950 font-bold rounded-[2px]"
+      >
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    ),
+  );
+}
 
 interface GuestEntryViewProps {
   departments: Department[];
@@ -81,6 +114,10 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
   const [departmentInput, setDepartmentInput] = useState('');
   const [selectedDepartmentId, setSelectedDepartmentId] = useState('');
   const [showDeptSuggestions, setShowDeptSuggestions] = useState(false);
+  const [isTypingSearch, setIsTypingSearch] = useState(false);
+  const [activeOptionIndex, setActiveOptionIndex] = useState(-1);
+  const deptInputRef = useRef<HTMLInputElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
   const [customElectives, setCustomElectives] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -103,19 +140,18 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
     [departments],
   );
 
+  // When a programme is already selected and user opens dropdown without typing,
+  // show all catalogued programmes so they can easily switch or browse.
+  const effectiveSearchQuery =
+    selectedDepartmentId && !isTypingSearch ? '' : departmentInput;
+
   const quickPickDepartments = useMemo(() => {
+    if (effectiveSearchQuery.trim()) return [];
     const byKey = new Map(activeDepartments.map((d) => [normalizeLookupKey(d.name), d]));
-    const q = normalizeLookupKey(departmentInput);
-    const popular = POPULAR_PROGRAMME_NAMES.map((name) => byKey.get(normalizeLookupKey(name))).filter(
+    return POPULAR_PROGRAMME_NAMES.map((name) => byKey.get(normalizeLookupKey(name))).filter(
       (d): d is Department => Boolean(d),
     );
-    if (!q) return popular;
-    return popular.filter(
-      (d) =>
-        normalizeLookupKey(d.name).includes(q) ||
-        normalizeLookupKey(d.faculty).includes(q),
-    );
-  }, [activeDepartments, departmentInput]);
+  }, [activeDepartments, effectiveSearchQuery]);
 
   const activeElectivePool = useMemo(
     () =>
@@ -125,22 +161,18 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
     [subjects],
   );
 
-  const filteredDepartments = useMemo(() => {
-    const q = normalizeLookupKey(departmentInput);
-    const matches = !q
-      ? activeDepartments
-      : activeDepartments.filter(
-          (d) =>
-            normalizeLookupKey(d.name).includes(q) ||
-            normalizeLookupKey(d.faculty).includes(q),
-        );
-    return [...matches].sort((a, b) => {
-      const facCmp = a.faculty.localeCompare(b.faculty);
-      return facCmp !== 0 ? facCmp : a.name.localeCompare(b.name);
-    });
-  }, [activeDepartments, departmentInput]);
+  const filteredDepartments = useMemo(
+    () => filterAndRankDepartments(activeDepartments, effectiveSearchQuery),
+    [activeDepartments, effectiveSearchQuery],
+  );
 
   const groupedFilteredDepartments = useMemo(() => {
+    if (effectiveSearchQuery.trim()) {
+      // During live search, keep the single ranked list flat so prefix/exact matches sit right at the top.
+      return filteredDepartments.length > 0
+        ? [{ faculty: 'Matching Programmes', items: filteredDepartments }]
+        : [];
+    }
     const popularIds = new Set(quickPickDepartments.map((d) => d.id));
     const groups: { faculty: string; items: Department[] }[] = [];
     const map = new Map<string, Department[]>();
@@ -157,7 +189,23 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
       }
     }
     return groups;
-  }, [filteredDepartments, quickPickDepartments]);
+  }, [effectiveSearchQuery, filteredDepartments, quickPickDepartments]);
+
+  const orderedDropdownItems = useMemo(() => {
+    const items: Department[] = [...quickPickDepartments];
+    for (const group of groupedFilteredDepartments) {
+      items.push(...group.items);
+    }
+    return items;
+  }, [quickPickDepartments, groupedFilteredDepartments]);
+
+  useEffect(() => {
+    if (!showDeptSuggestions || activeOptionIndex < 0) return;
+    const optEl = listboxRef.current?.querySelector<HTMLElement>(
+      `[data-option-index="${activeOptionIndex}"]`,
+    );
+    optEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeOptionIndex, showDeptSuggestions]);
 
   const selectedDepartment = useMemo(
     () => activeDepartments.find((d) => d.id === selectedDepartmentId) ?? null,
@@ -183,13 +231,17 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
   const handleSelectSuggestion = (dept: Department) => {
     setSelectedDepartmentId(dept.id);
     setDepartmentInput(dept.name);
+    setIsTypingSearch(false);
     setShowDeptSuggestions(false);
+    setActiveOptionIndex(-1);
     setErrorMsg('');
   };
 
   const handleDepartmentInputChange = (val: string) => {
     setDepartmentInput(val);
+    setIsTypingSearch(true);
     setShowDeptSuggestions(true);
+    setActiveOptionIndex(val.trim() ? 0 : -1);
     const lookup = normalizeLookupKey(val);
     const exactMatch = activeDepartments.find((d) => normalizeLookupKey(d.name) === lookup);
     if (exactMatch) {
@@ -199,9 +251,55 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
     }
   };
 
+  const handleClearDepartment = () => {
+    setDepartmentInput('');
+    setSelectedDepartmentId('');
+    setIsTypingSearch(false);
+    setActiveOptionIndex(-1);
+    setShowDeptSuggestions(true);
+    setErrorMsg('');
+    deptInputRef.current?.focus();
+  };
+
+  const handleDepartmentKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setShowDeptSuggestions(false);
+      setActiveOptionIndex(-1);
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!showDeptSuggestions) {
+        setShowDeptSuggestions(true);
+        setActiveOptionIndex(orderedDropdownItems.length > 0 ? 0 : -1);
+        return;
+      }
+      if (orderedDropdownItems.length === 0) return;
+      setActiveOptionIndex((prev) => (prev + 1) % orderedDropdownItems.length);
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!showDeptSuggestions || orderedDropdownItems.length === 0) return;
+      setActiveOptionIndex((prev) =>
+        prev <= 0 ? orderedDropdownItems.length - 1 : prev - 1,
+      );
+      return;
+    }
+    if (e.key === 'Enter' && showDeptSuggestions && activeOptionIndex >= 0) {
+      const target = orderedDropdownItems[activeOptionIndex];
+      if (target) {
+        e.preventDefault();
+        handleSelectSuggestion(target);
+      }
+    }
+  };
+
   const handleDepartmentBlur = () => {
     window.setTimeout(() => {
       setShowDeptSuggestions(false);
+      setIsTypingSearch(false);
+      setActiveOptionIndex(-1);
       if (departmentInput.trim()) {
         const formatted = formatProfessionalTitleCase(departmentInput);
         setDepartmentInput(formatted);
@@ -432,7 +530,12 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
                 2. Department / Intended Programme
               </label>
               <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400"
+                  aria-hidden="true"
+                />
                 <input
+                  ref={deptInputRef}
                   id="department-input"
                   name="departmentName"
                   type="text"
@@ -440,118 +543,208 @@ export const GuestEntryView: React.FC<GuestEntryViewProps> = ({
                   aria-expanded={showDeptSuggestions}
                   aria-autocomplete="list"
                   aria-controls="department-suggestions-listbox"
+                  aria-activedescendant={
+                    showDeptSuggestions && activeOptionIndex >= 0 && orderedDropdownItems[activeOptionIndex]
+                      ? `dept-opt-${orderedDropdownItems[activeOptionIndex].id}`
+                      : undefined
+                  }
                   autoComplete="off"
                   required
                   disabled={loadingCatalog}
                   value={departmentInput}
-                  onFocus={() => setShowDeptSuggestions(true)}
-                  onBlur={handleDepartmentBlur}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      setShowDeptSuggestions(false);
-                    }
+                  onFocus={() => {
+                    setShowDeptSuggestions(true);
+                    setIsTypingSearch(false);
+                    setActiveOptionIndex(-1);
                   }}
+                  onBlur={handleDepartmentBlur}
+                  onKeyDown={handleDepartmentKeyDown}
                   onChange={(e) => handleDepartmentInputChange(e.target.value)}
                   placeholder={
                     loadingCatalog
                       ? 'Loading verified programmes...'
-                      : 'Select or search your intended programme'
+                      : 'Start typing or select your programme...'
                   }
-                  className="w-full rounded-lg border border-slate-300 bg-white pl-4 pr-11 py-3 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700 focus:border-emerald-700"
+                  className={`w-full rounded-lg border border-slate-300 bg-white pl-10 py-3 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700 focus:border-emerald-700 ${
+                    departmentInput ? 'pr-16' : 'pr-10'
+                  }`}
                 />
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  disabled={loadingCatalog}
-                  aria-label="Toggle programme dropdown"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setShowDeptSuggestions((prev) => !prev);
-                  }}
-                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 hover:text-emerald-800 disabled:opacity-40 transition-colors cursor-pointer"
-                >
-                  <ChevronDown
-                    className={`w-4 h-4 transition-transform duration-150 ${
-                      showDeptSuggestions ? 'rotate-180' : ''
-                    }`}
-                    aria-hidden="true"
-                  />
-                </button>
+                <div className="absolute inset-y-0 right-0 flex items-center pr-1.5 gap-0.5">
+                  {departmentInput && !loadingCatalog && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label="Clear programme search"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleClearDepartment();
+                      }}
+                      className="p-1.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={loadingCatalog}
+                    aria-label="Toggle programme dropdown"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setIsTypingSearch(false);
+                      setActiveOptionIndex(-1);
+                      setShowDeptSuggestions((prev) => !prev);
+                    }}
+                    className="p-1.5 rounded text-slate-500 hover:text-emerald-800 disabled:opacity-40 transition-colors cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-4 h-4 transition-transform duration-150 ${
+                        showDeptSuggestions ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
               </div>
 
-              {showDeptSuggestions && filteredDepartments.length > 0 && (
+              {showDeptSuggestions && (
                 <div
+                  ref={listboxRef}
                   id="department-suggestions-listbox"
                   role="listbox"
                   className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto editorial-scroll rounded-lg border border-slate-200 bg-white shadow-xl"
                 >
-                  <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600">
-                    <span>Select a programme or type a custom entry</span>
+                  <div className="sticky top-0 z-20 flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600">
+                    <span>
+                      {effectiveSearchQuery.trim()
+                        ? `Matches for "${effectiveSearchQuery.trim()}"`
+                        : 'Popular & catalogued programmes'}
+                    </span>
                     <span className="font-mono-tabular">
                       {filteredDepartments.length} of {activeDepartments.length}
                     </span>
                   </div>
 
-                  {quickPickDepartments.length > 0 && (
-                    <div>
-                      <div className="sticky top-[29px] z-[5] bg-slate-100 border-y border-slate-200 px-3 py-1 text-[11px] font-semibold text-slate-800">
-                        Popular Programmes
-                      </div>
-                      <ul className="divide-y divide-slate-100">
-                        {quickPickDepartments.map((dept) => {
-                          const isSelected = dept.id === selectedDepartmentId;
-                          return (
-                            <li key={`pop-${dept.id}`} role="option" aria-selected={isSelected}>
-                              <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  handleSelectSuggestion(dept);
-                                }}
-                                className={`w-full text-left px-4 py-2.5 hover:bg-emerald-50 transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                                  isSelected ? 'bg-emerald-50 text-emerald-900' : 'text-slate-900'
-                                }`}
-                              >
-                                <span className="text-sm font-medium truncate">{dept.name}</span>
-                                <span className="text-[11px] text-slate-500 shrink-0">
-                                  {dept.faculty}
-                                </span>
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                  {orderedDropdownItems.length === 0 ? (
+                    <div className="px-4 py-4 text-xs text-slate-600 space-y-1">
+                      <p className="font-semibold text-slate-800">
+                        No catalogued match for &ldquo;{departmentInput.trim()}&rdquo;
+                      </p>
+                      <p className="leading-relaxed">
+                        You can still use this as a custom programme name and pick your 3 elective subjects below.
+                      </p>
                     </div>
-                  )}
+                  ) : (
+                    <>
+                      {quickPickDepartments.length > 0 && (
+                        <div>
+                          <div className="sticky top-[29px] z-10 bg-slate-100 border-y border-slate-200 px-3 py-1 text-[11px] font-semibold text-slate-800">
+                            Popular Programmes
+                          </div>
+                          <ul className="divide-y divide-slate-100">
+                            {quickPickDepartments.map((dept, popIdx) => {
+                              const isSelected = dept.id === selectedDepartmentId;
+                              const isHighlighted = popIdx === activeOptionIndex;
+                              return (
+                                <li
+                                  key={`pop-${dept.id}`}
+                                  id={`dept-opt-${dept.id}`}
+                                  data-option-index={popIdx}
+                                  role="option"
+                                  aria-selected={isSelected}
+                                >
+                                  <button
+                                    type="button"
+                                    onMouseEnter={() => setActiveOptionIndex(popIdx)}
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      handleSelectSuggestion(dept);
+                                    }}
+                                    className={`w-full text-left px-4 py-2.5 transition-colors cursor-pointer flex items-center justify-between gap-2 border-l-2 ${
+                                      isHighlighted
+                                        ? 'border-emerald-700 bg-emerald-50 text-emerald-950'
+                                        : isSelected
+                                        ? 'border-emerald-500 bg-emerald-50/70 text-emerald-900'
+                                        : 'border-transparent text-slate-900 hover:bg-emerald-50'
+                                    }`}
+                                  >
+                                    <span className="text-sm font-medium truncate flex items-center gap-1.5">
+                                      {isSelected && (
+                                        <Check className="w-3.5 h-3.5 text-emerald-800 shrink-0" aria-hidden="true" />
+                                      )}
+                                      <span className="truncate">
+                                        {renderHighlightedMatch(dept.name, effectiveSearchQuery)}
+                                      </span>
+                                    </span>
+                                    <span className="text-[11px] text-slate-500 shrink-0">
+                                      {dept.faculty}
+                                    </span>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
 
-                  {groupedFilteredDepartments.map((group) => (
-                    <div key={group.faculty}>
-                      <div className="sticky top-[29px] z-[5] bg-emerald-50 border-y border-emerald-200/70 px-3 py-1 text-[11px] font-semibold text-emerald-900">
-                        {group.faculty}
-                      </div>
-                      <ul className="divide-y divide-slate-100">
-                        {group.items.map((dept) => {
-                          const isSelected = dept.id === selectedDepartmentId;
-                          return (
-                            <li key={dept.id} role="option" aria-selected={isSelected}>
-                              <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  handleSelectSuggestion(dept);
-                                }}
-                                className={`w-full text-left px-4 py-2 hover:bg-emerald-50 transition-colors cursor-pointer ${
-                                  isSelected ? 'bg-emerald-50 text-emerald-900' : 'text-slate-900'
-                                }`}
-                              >
-                                <p className="text-sm font-medium">{dept.name}</p>
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  ))}
+                      {(() => {
+                        let runningIndex = quickPickDepartments.length;
+                        return groupedFilteredDepartments.map((group) => (
+                          <div key={group.faculty}>
+                            <div className="sticky top-[29px] z-10 bg-emerald-50 border-y border-emerald-200/70 px-3 py-1 text-[11px] font-semibold text-emerald-900">
+                              {group.faculty}
+                            </div>
+                            <ul className="divide-y divide-slate-100">
+                              {group.items.map((dept) => {
+                                const currentIndex = runningIndex++;
+                                const isSelected = dept.id === selectedDepartmentId;
+                                const isHighlighted = currentIndex === activeOptionIndex;
+                                return (
+                                  <li
+                                    key={dept.id}
+                                    id={`dept-opt-${dept.id}`}
+                                    data-option-index={currentIndex}
+                                    role="option"
+                                    aria-selected={isSelected}
+                                  >
+                                    <button
+                                      type="button"
+                                      onMouseEnter={() => setActiveOptionIndex(currentIndex)}
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        handleSelectSuggestion(dept);
+                                      }}
+                                      className={`w-full text-left px-4 py-2 transition-colors cursor-pointer flex items-center justify-between gap-2 border-l-2 ${
+                                        isHighlighted
+                                          ? 'border-emerald-700 bg-emerald-50 text-emerald-950'
+                                          : isSelected
+                                          ? 'border-emerald-500 bg-emerald-50/70 text-emerald-900'
+                                          : 'border-transparent text-slate-900 hover:bg-emerald-50'
+                                      }`}
+                                    >
+                                      <span className="text-sm font-medium truncate flex items-center gap-1.5">
+                                        {isSelected && (
+                                          <Check className="w-3.5 h-3.5 text-emerald-800 shrink-0" aria-hidden="true" />
+                                        )}
+                                        <span className="truncate">
+                                          {renderHighlightedMatch(dept.name, effectiveSearchQuery)}
+                                        </span>
+                                      </span>
+                                      {effectiveSearchQuery.trim() && (
+                                        <span className="text-[11px] text-slate-500 shrink-0">
+                                          {dept.faculty}
+                                        </span>
+                                      )}
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </div>
+                        ));
+                      })()}
+                    </>
+                  )}
                 </div>
               )}
             </div>

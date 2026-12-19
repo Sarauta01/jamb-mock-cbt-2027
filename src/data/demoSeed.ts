@@ -262,6 +262,8 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   examYear: 2027,
   retentionDays: 90,
   isPublic: true,
+  siteLive: true,
+  maintenanceMessage: '',
   ownerName: 'NaijaPrep UTME Initiative',
   ownerBio:
     'Dedicated to students pursuing knowledge to uplift our society. Study hard, stay focused, and believe in your impact. Built by a Software Engineering student—as you practice here for free, please keep me in your prayers to achieve my dreams and build more solutions for our community.',

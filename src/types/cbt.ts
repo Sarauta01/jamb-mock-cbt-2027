@@ -205,6 +205,8 @@ export interface SystemSettings {
   examYear: number;
   retentionDays: number;
   isPublic: boolean;
+  siteLive?: boolean;
+  maintenanceMessage?: string;
   ownerName?: string;
   ownerBio?: string;
   contactInfo?: string;

@@ -258,6 +258,16 @@ async function startServer() {
   // Guest Student Access & Recovery
   // ------------------------------------------------------------------
   app.post('/api/guest/session', examStartLimiter, (req, res) => {
+    const currentSettings = getDbState().systemSettings;
+    if (currentSettings.siteLive === false) {
+      res.status(503).json({
+        error:
+          currentSettings.maintenanceMessage?.trim() ||
+          'This platform is temporarily paused by the administrator. Please check back shortly.',
+        sitePaused: true,
+      });
+      return;
+    }
     const { studentName, departmentId, customDepartmentName, customElectiveSubjectIds } = req.body ?? {};
     const nameCheck = validateStudentName(studentName);
     if (!nameCheck.valid) {
@@ -349,6 +359,15 @@ async function startServer() {
     }
 
     const state = getDbState();
+    if (state.systemSettings.siteLive === false) {
+      res.status(503).json({
+        error:
+          state.systemSettings.maintenanceMessage?.trim() ||
+          'This platform is temporarily paused by the administrator. Please check back shortly.',
+        sitePaused: true,
+      });
+      return;
+    }
     const profile = state.guestsByTokenHash[verified.recoveryTokenHash];
     const cleanName = validateStudentName(studentName ?? profile?.studentName ?? '');
     if (!cleanName.valid) {
@@ -1619,7 +1638,7 @@ async function startServer() {
       action: 'UPDATE_SYSTEM_SETTINGS',
       targetCollection: 'system_settings',
       targetId: 'global',
-      summary: `Updated platform brand (${settings.platformName}), owner (${settings.ownerName || 'none'}), year=${settings.examYear}, retention=${settings.retentionDays}d`,
+      summary: `Updated settings: brand (${settings.platformName}), access=${settings.siteLive === false ? 'PAUSED' : 'LIVE'}, owner (${settings.ownerName || 'none'}), year=${settings.examYear}, retention=${settings.retentionDays}d`,
     });
     persistState();
     res.json({ systemSettings: state.systemSettings });

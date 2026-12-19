@@ -505,6 +505,11 @@ async function loadStaticCatalogFromFirestoreAndSeed(): Promise<{
         examYear: Number(d.examYear || DEFAULT_SYSTEM_SETTINGS.examYear),
         retentionDays: Number(d.retentionDays || DEFAULT_SYSTEM_SETTINGS.retentionDays),
         isPublic: Boolean(d.isPublic),
+        siteLive: d.siteLive !== false,
+        maintenanceMessage:
+          typeof d.maintenanceMessage === 'string'
+            ? d.maintenanceMessage
+            : (DEFAULT_SYSTEM_SETTINGS.maintenanceMessage ?? ''),
         ownerName:
           typeof d.ownerName === 'string'
             ? d.ownerName
@@ -588,6 +593,14 @@ export async function fetchCatalogData(): Promise<CatalogResponse> {
             examYear: Number(d.examYear || serverCatalog.systemSettings.examYear),
             retentionDays: Number(d.retentionDays || serverCatalog.systemSettings.retentionDays),
             isPublic: Boolean(d.isPublic),
+            siteLive:
+              typeof d.siteLive === 'boolean'
+                ? d.siteLive
+                : serverCatalog.systemSettings.siteLive !== false,
+            maintenanceMessage:
+              typeof d.maintenanceMessage === 'string'
+                ? d.maintenanceMessage
+                : (serverCatalog.systemSettings.maintenanceMessage ?? ''),
             ownerName:
               typeof d.ownerName === 'string'
                 ? d.ownerName
@@ -664,6 +677,12 @@ export async function createGuestSessionData(params: {
   }
   const cleanedName = formatProfessionalTitleCase(nameCheck.cleaned);
   const catalog = await loadStaticCatalogFromFirestoreAndSeed();
+  if (catalog.systemSettings.siteLive === false) {
+    throw new Error(
+      catalog.systemSettings.maintenanceMessage?.trim() ||
+        'This platform is temporarily paused by the administrator. Please check back shortly.',
+    );
+  }
 
   let dept: Department | undefined;
   let comb: DepartmentSubjectCombination | undefined;
@@ -777,6 +796,12 @@ export async function startExamSessionData(session: GuestSessionResponse): Promi
   }
 
   const catalog = await loadStaticCatalogFromFirestoreAndSeed();
+  if (catalog.systemSettings.siteLive === false) {
+    throw new Error(
+      catalog.systemSettings.maintenanceMessage?.trim() ||
+        'This platform is temporarily paused by the administrator. Please check back shortly.',
+    );
+  }
   if (!catalog.examination.isPublished) {
     throw new Error('The Full UTME Mock examination is currently paused.');
   }
@@ -1291,6 +1316,11 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
           examYear: Number(setSnap.data().examYear || DEFAULT_SYSTEM_SETTINGS.examYear),
           retentionDays: Number(setSnap.data().retentionDays || DEFAULT_SYSTEM_SETTINGS.retentionDays),
           isPublic: Boolean(setSnap.data().isPublic ?? true),
+          siteLive: setSnap.data().siteLive !== false,
+          maintenanceMessage:
+            typeof setSnap.data().maintenanceMessage === 'string'
+              ? setSnap.data().maintenanceMessage
+              : (DEFAULT_SYSTEM_SETTINGS.maintenanceMessage ?? ''),
           ownerName:
             typeof setSnap.data().ownerName === 'string'
               ? setSnap.data().ownerName
@@ -2589,6 +2619,8 @@ export async function adminSaveSettingsData(
       | 'platformName'
       | 'examYear'
       | 'retentionDays'
+      | 'siteLive'
+      | 'maintenanceMessage'
       | 'ownerName'
       | 'ownerBio'
       | 'contactInfo'
@@ -2624,6 +2656,11 @@ export async function adminSaveSettingsData(
         platformName: String(d.platformName || DEFAULT_SYSTEM_SETTINGS.platformName),
         examYear: Number(d.examYear || DEFAULT_SYSTEM_SETTINGS.examYear),
         retentionDays: Number(d.retentionDays || DEFAULT_SYSTEM_SETTINGS.retentionDays),
+        siteLive: d.siteLive !== false,
+        maintenanceMessage:
+          typeof d.maintenanceMessage === 'string'
+            ? d.maintenanceMessage
+            : (DEFAULT_SYSTEM_SETTINGS.maintenanceMessage ?? ''),
         ownerName: typeof d.ownerName === 'string' ? d.ownerName : DEFAULT_SYSTEM_SETTINGS.ownerName,
         ownerBio: typeof d.ownerBio === 'string' ? d.ownerBio : DEFAULT_SYSTEM_SETTINGS.ownerBio,
         contactInfo:
@@ -2657,7 +2694,7 @@ export async function adminSaveSettingsData(
     'UPDATE_SYSTEM_SETTINGS',
     'system_settings',
     'global',
-    `Updated platform brand (${nextSettings.platformName}), owner (${nextSettings.ownerName || 'none'}), retention=${nextSettings.retentionDays}d`,
+    `Updated settings: brand (${nextSettings.platformName}), access=${nextSettings.siteLive === false ? 'PAUSED' : 'LIVE'}, owner (${nextSettings.ownerName || 'none'}), retention=${nextSettings.retentionDays}d`,
   );
 }
 

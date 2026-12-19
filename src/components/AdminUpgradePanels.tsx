@@ -211,13 +211,30 @@ export const TopicManagerInline: React.FC<TopicManagerInlineProps> = ({
     }
   };
 
+  const handleToggleTopicActive = async (topic: Topic) => {
+    setSaving(true);
+    try {
+      const nextActive = !topic.isActive;
+      await adminUpdateTopicData(idToken, topic.id, { isActive: nextActive });
+      await onSaved(`Topic "${topic.name}" marked ${nextActive ? 'Active' : 'Inactive'}.`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to update topic status.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-2.5 pt-1">
       <div className="flex flex-wrap items-center gap-1.5">
         {topics.map((topic) => (
           <div
             key={topic.id}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700"
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs ${
+              topic.isActive
+                ? 'border-slate-200 bg-slate-50 text-slate-700'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
           >
             <span className="font-medium">{topic.name}</span>
             {topic.subtopics && topic.subtopics.length > 0 && (
@@ -225,6 +242,19 @@ export const TopicManagerInline: React.FC<TopicManagerInlineProps> = ({
                 ({topic.subtopics.length} subtopic{topic.subtopics.length === 1 ? '' : 's'})
               </span>
             )}
+            <button
+              type="button"
+              disabled={saving || busyAction}
+              aria-label={`${topic.isActive ? 'Deactivate' : 'Activate'} topic ${topic.name}`}
+              onClick={() => void handleToggleTopicActive(topic)}
+              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer disabled:opacity-50 ${
+                topic.isActive
+                  ? 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                  : 'bg-amber-200 text-amber-950 hover:bg-amber-300'
+              }`}
+            >
+              {topic.isActive ? 'Active' : 'Inactive'}
+            </button>
             <button
               type="button"
               aria-label={`Edit topic ${topic.name}`}

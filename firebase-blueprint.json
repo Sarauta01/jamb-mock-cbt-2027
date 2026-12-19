@@ -246,6 +246,8 @@
         "examYear": { "type": "number" },
         "retentionDays": { "type": "number" },
         "isPublic": { "type": "boolean" },
+        "siteLive": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 400 },
         "ownerName": { "type": "string", "maxLength": 120 },
         "ownerBio": { "type": "string", "maxLength": 2000 },
         "contactInfo": { "type": "string", "maxLength": 160 },

@@ -212,3 +212,28 @@ test('normalizeSystemSettingsUpdate supports long ownerBio notes up to 2000 char
   assert.equal(clamped.error, undefined);
   assert.equal(clamped.settings.ownerBio?.length, 2000);
 });
+
+test('normalizeSystemSettingsUpdate toggles siteLive and clamps maintenanceMessage while keeping isPublic true', () => {
+  const paused = normalizeSystemSettingsUpdate(DEFAULT_SYSTEM_SETTINGS, {
+    siteLive: false,
+    maintenanceMessage: '  Platform is paused for question bank updates.  ',
+  });
+  assert.equal(paused.error, undefined);
+  assert.equal(paused.settings.siteLive, false);
+  assert.equal(paused.settings.isPublic, true);
+  assert.equal(paused.settings.maintenanceMessage, 'Platform is paused for question bank updates.');
+
+  const retained = normalizeSystemSettingsUpdate(paused.settings, {
+    retentionDays: 60,
+  });
+  assert.equal(retained.settings.siteLive, false);
+  assert.equal(retained.settings.maintenanceMessage, 'Platform is paused for question bank updates.');
+
+  const clamped = normalizeSystemSettingsUpdate(retained.settings, {
+    siteLive: true,
+    maintenanceMessage: 'M'.repeat(550),
+  });
+  assert.equal(clamped.settings.siteLive, true);
+  assert.equal(clamped.settings.isPublic, true);
+  assert.equal(clamped.settings.maintenanceMessage?.length, 400);
+});

@@ -5,6 +5,8 @@ import {
   Download,
   Eye,
   FileUp,
+  Globe,
+  Lock,
   LogOut,
   Mail,
   MailOpen,
@@ -62,6 +64,7 @@ import {
   adminToggleSubjectData,
   adminTransitionQuestionWorkflowData,
   adminUpdateMessageStatusData,
+  adminUpdateTopicData,
   loadAdminOverviewData,
   type AdminOverviewData,
 } from '../services/cbtClient.ts';
@@ -182,6 +185,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [ownerPhotoSizeSetting, setOwnerPhotoSizeSetting] = useState<OwnerPhotoSize>('medium');
   const [disclaimerTextSetting, setDisclaimerTextSetting] = useState('');
   const [retentionDays, setRetentionDays] = useState(90);
+  const [siteLiveSetting, setSiteLiveSetting] = useState(true);
+  const [maintenanceMessageSetting, setMaintenanceMessageSetting] = useState('');
+  const [togglingSiteLive, setTogglingSiteLive] = useState(false);
   const [messages, setMessages] = useState<DirectMessageRecord[]>([]);
   const [messageFilter, setMessageFilter] = useState<'all' | 'unread' | 'read'>('all');
 
@@ -224,6 +230,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       );
       setDisclaimerTextSetting(overview.systemSettings.disclaimerText ?? '');
       setRetentionDays(overview.systemSettings.retentionDays);
+      setSiteLiveSetting(overview.systemSettings.siteLive !== false);
+      setMaintenanceMessageSetting(overview.systemSettings.maintenanceMessage ?? '');
       setReports(overview.recentResults);
       setMessages(overview.directMessages ?? []);
       setLastRefreshedAt(new Date().toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
@@ -477,6 +485,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       onCatalogUpdated();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to update subject.');
+    }
+  };
+
+  const handleActivateAllInactiveTopics = async () => {
+    if (!idToken || !data) return;
+    const inactiveTopics = data.topics.filter((t) => !t.isActive);
+    if (inactiveTopics.length === 0) {
+      showToast('ok', 'All syllabus topics are already active.');
+      return;
+    }
+    setBusyAction(true);
+    try {
+      for (const topic of inactiveTopics) {
+        await adminUpdateTopicData(idToken, topic.id, { isActive: true });
+      }
+      showToast('ok', `Activated ${inactiveTopics.length} inactive topic(s).`);
+      await loadAdminOverview(idToken, true);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to activate inactive topics.');
+    } finally {
+      setBusyAction(false);
     }
   };
 
@@ -804,12 +834,56 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
         ownerPhotoSize: ownerPhotoSizeSetting,
         disclaimerText: disclaimerTextSetting,
         retentionDays,
+        siteLive: siteLiveSetting,
+        maintenanceMessage: maintenanceMessageSetting,
       });
       showToast('ok', 'Platform branding, owner passport, disclaimer, and retention updated.');
       await loadAdminOverview(idToken);
       onCatalogUpdated();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to save settings.');
+    }
+  };
+
+  const handleToggleSiteLive = async (nextLive: boolean) => {
+    if (!idToken) return;
+    setTogglingSiteLive(true);
+    try {
+      await adminSaveSettingsData(idToken, {
+        siteLive: nextLive,
+        maintenanceMessage: maintenanceMessageSetting.trim(),
+      });
+      setSiteLiveSetting(nextLive);
+      showToast(
+        'ok',
+        nextLive
+          ? 'Platform is now LIVE and open to public students.'
+          : 'Public access paused. Visitors now see the maintenance screen while Admin Portal stays open.',
+      );
+      await loadAdminOverview(idToken, true);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to update website live status.');
+    } finally {
+      setTogglingSiteLive(false);
+    }
+  };
+
+  const handleSaveMaintenanceMessage = async () => {
+    if (!idToken) return;
+    setTogglingSiteLive(true);
+    try {
+      await adminSaveSettingsData(idToken, {
+        siteLive: siteLiveSetting,
+        maintenanceMessage: maintenanceMessageSetting.trim(),
+      });
+      showToast('ok', 'Maintenance notice updated.');
+      await loadAdminOverview(idToken, true);
+      onCatalogUpdated();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Failed to save maintenance notice.');
+    } finally {
+      setTogglingSiteLive(false);
     }
   };
 
@@ -1014,6 +1088,69 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       {/* TAB A: OVERVIEW */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
+          {isSuperAdmin && (
+            <section
+              className={`rounded-xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                siteLiveSetting
+                  ? 'bg-emerald-50/60 border-emerald-200'
+                  : 'bg-amber-50 border-amber-300'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
+                    siteLiveSetting
+                      ? 'bg-emerald-800 text-white'
+                      : 'bg-amber-700 text-white'
+                  }`}
+                >
+                  {siteLiveSetting ? (
+                    <Globe className="w-5 h-5" aria-hidden="true" />
+                  ) : (
+                    <Lock className="w-5 h-5" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="space-y-0.5">
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {siteLiveSetting
+                      ? 'Live Public Access: Published & Open'
+                      : 'Live Public Access: Paused (Maintenance Mode)'}
+                  </h2>
+                  <p className="text-xs text-slate-700 max-w-2xl">
+                    {siteLiveSetting
+                      ? 'Students can visit the portal and start mock examinations. Pause access anytime for maintenance without locking out the Admin Portal.'
+                      : 'New student sessions and exams are blocked on both the website and server. Administrators can still sign in using the Administrator Portal link or #admin.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('examination')}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  Edit Notice
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingSiteLive}
+                  onClick={() => void handleToggleSiteLive(!siteLiveSetting)}
+                  className={`rounded-lg px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                    siteLiveSetting
+                      ? 'bg-amber-700 hover:bg-amber-800'
+                      : 'bg-emerald-800 hover:bg-emerald-900'
+                  }`}
+                >
+                  {togglingSiteLive
+                    ? 'Updating...'
+                    : siteLiveSetting
+                    ? 'Pause Public Access'
+                    : 'Publish Live'}
+                </button>
+              </div>
+            </section>
+          )}
+
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5">
               <p className="text-xs text-slate-500">Total Examination Attempts</p>
@@ -1489,12 +1626,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           </form>
 
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
-            <div className="px-4 py-3 bg-slate-50 flex items-center justify-between text-xs text-slate-600">
+            <div className="px-4 py-3 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
               <span className="font-semibold">Official UTME Subject Catalogue ({data.subjects.length})</span>
-              <span className="font-mono-tabular">
-                {data.subjects.filter((s) => s.isActive).length} active ·{' '}
-                {data.subjects.filter((s) => !s.isActive).length} inactive
-              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono-tabular">
+                  {data.subjects.filter((s) => s.isActive).length} active ·{' '}
+                  {data.subjects.filter((s) => !s.isActive).length} inactive subjects ·{' '}
+                  {data.topics.filter((t) => t.isActive).length}/{data.topics.length} active topics
+                </span>
+                {data.topics.some((t) => !t.isActive) && (
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => void handleActivateAllInactiveTopics()}
+                    className="rounded-md bg-emerald-800 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-900 cursor-pointer disabled:opacity-50"
+                  >
+                    Activate All Inactive Topics ({data.topics.filter((t) => !t.isActive).length})
+                  </button>
+                )}
+              </div>
             </div>
             {data.subjects.map((sub) => {
               const subTopics = data.topics.filter((t) => t.subjectId === sub.id);
@@ -2465,11 +2615,102 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
 
       {/* TAB E: EXAMINATION SETTINGS */}
       {activeTab === 'examination' && (
-        <form
-          onSubmit={handleSaveExamConfig}
-          className="max-w-2xl bg-white border border-slate-200 rounded-xl p-6 space-y-4"
-        >
-          <h2 className="text-lg font-bold text-slate-900">Full UTME Mock Configuration</h2>
+        <div className="space-y-6 max-w-2xl">
+          {isSuperAdmin && (
+            <section
+              className={`rounded-xl border p-6 space-y-4 ${
+                siteLiveSetting
+                  ? 'bg-white border-slate-200'
+                  : 'bg-amber-50/70 border-amber-300'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    {siteLiveSetting ? (
+                      <Globe className="w-5 h-5 text-emerald-800" aria-hidden="true" />
+                    ) : (
+                      <Lock className="w-5 h-5 text-amber-800" aria-hidden="true" />
+                    )}
+                    Live Website Access Control
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Stop or republish public access to the application link immediately. Admin Portal stays accessible at all times via the button on the maintenance screen or adding <span className="font-mono-tabular font-semibold">#admin</span> to the URL.
+                  </p>
+                </div>
+                <span
+                  className={`rounded-md px-2.5 py-1 text-xs font-semibold border ${
+                    siteLiveSetting
+                      ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                      : 'bg-amber-100 text-amber-950 border-amber-300'
+                  }`}
+                >
+                  {siteLiveSetting ? 'Status: LIVE' : 'Status: PAUSED'}
+                </span>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label
+                    htmlFor="setting-maintenance-message"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Maintenance Message Shown to Visitors When Paused
+                  </label>
+                  <span className="text-[11px] text-slate-500 font-mono-tabular">
+                    {maintenanceMessageSetting.length}/400
+                  </span>
+                </div>
+                <textarea
+                  id="setting-maintenance-message"
+                  rows={3}
+                  maxLength={400}
+                  value={maintenanceMessageSetting}
+                  onChange={(e) => setMaintenanceMessageSetting(e.target.value)}
+                  placeholder="e.g., We are updating our UTME 2027 question bank. Public practice will resume shortly."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm resize-y"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={togglingSiteLive}
+                  onClick={() => void handleToggleSiteLive(!siteLiveSetting)}
+                  className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white cursor-pointer disabled:opacity-50 ${
+                    siteLiveSetting
+                      ? 'bg-amber-700 hover:bg-amber-800'
+                      : 'bg-emerald-800 hover:bg-emerald-900'
+                  }`}
+                >
+                  {siteLiveSetting ? (
+                    <Lock className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Globe className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  {togglingSiteLive
+                    ? 'Updating...'
+                    : siteLiveSetting
+                    ? 'Pause Public Access'
+                    : 'Publish Site Live'}
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingSiteLive}
+                  onClick={() => void handleSaveMaintenanceMessage()}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  Save Notice Only
+                </button>
+              </div>
+            </section>
+          )}
+
+          <form
+            onSubmit={handleSaveExamConfig}
+            className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+          >
+            <h2 className="text-lg font-bold text-slate-900">Full UTME Mock Configuration</h2>
           <p className="text-xs text-slate-600">
             Platform operates strictly in FULL UTME MOCK mode (Use of English + 3 approved subjects under one continuous server timer).
           </p>
@@ -2538,6 +2779,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
             Save Examination Settings
           </button>
         </form>
+        </div>
       )}
 
       {/* TAB F: REPORTS */}

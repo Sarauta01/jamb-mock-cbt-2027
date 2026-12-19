@@ -118,3 +118,81 @@ export function normalizeLookupKey(input: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+const PROGRAMME_ALIASES: Record<string, string[]> = {
+  cs: ['computer science'],
+  se: ['software engineering'],
+  it: ['information technology'],
+  cyber: ['cyber security'],
+  him: ['health information management'],
+  mls: ['medical laboratory science'],
+  mbbs: ['medicine and surgery'],
+  bds: ['dentistry'],
+  llb: ['law'],
+  eee: ['electrical', 'electronics engineering'],
+  masscomm: ['mass communication'],
+};
+
+/**
+ * Filters and ranks university programmes as the candidate types.
+ * Supports prefix matching, multi-word out-of-order queries, faculty matching,
+ * and common Nigerian programme acronyms (e.g., MLS, HIM, MBBS, CS, LLB).
+ */
+export function filterAndRankDepartments<T extends { name: string; faculty: string }>(
+  departments: T[],
+  rawQuery: string,
+): T[] {
+  const q = normalizeLookupKey(rawQuery);
+  if (!q) {
+    return [...departments].sort((a, b) => {
+      const facCmp = a.faculty.localeCompare(b.faculty);
+      return facCmp !== 0 ? facCmp : a.name.localeCompare(b.name);
+    });
+  }
+
+  const tokens = q.split(' ').filter(Boolean);
+  const aliasPhrases = PROGRAMME_ALIASES[q] ?? [];
+
+  const ranked: { item: T; score: number }[] = [];
+  for (const item of departments) {
+    const nameKey = normalizeLookupKey(item.name);
+    const facKey = normalizeLookupKey(item.faculty);
+    const combinedKey = `${nameKey} ${facKey}`;
+    const nameWords = nameKey.split(' ').filter(Boolean);
+    const acronym = nameWords
+      .filter((w) => !SMALL_WORDS.has(w))
+      .map((w) => w[0])
+      .join('');
+
+    let score = -1;
+    if (nameKey === q) {
+      score = 0;
+    } else if (nameKey.startsWith(q)) {
+      score = 1;
+    } else if (
+      aliasPhrases.some((phrase) => nameKey.includes(phrase)) ||
+      (q.length >= 2 && acronym.startsWith(q))
+    ) {
+      score = 2;
+    } else if (nameWords.some((word) => word.startsWith(q))) {
+      score = 3;
+    } else if (nameKey.includes(q)) {
+      score = 4;
+    } else if (tokens.every((tok) => nameKey.includes(tok))) {
+      score = 5;
+    } else if (tokens.every((tok) => combinedKey.includes(tok))) {
+      score = 6;
+    }
+
+    if (score >= 0) {
+      ranked.push({ item, score });
+    }
+  }
+
+  ranked.sort((a, b) => {
+    if (a.score !== b.score) return a.score - b.score;
+    return a.item.name.localeCompare(b.item.name);
+  });
+
+  return ranked.map((r) => r.item);
+}

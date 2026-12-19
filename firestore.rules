@@ -266,12 +266,14 @@ service cloud.firestore {
 
     function isValidSystemSettings(data) {
       return data.keys().hasAll(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'ownerPhotoSize', 'disclaimerText', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'platformName', 'examYear', 'retentionDays', 'isPublic', 'siteLive', 'maintenanceMessage', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'ownerPhotoSize', 'disclaimerText', 'updatedAt'])
         && isValidId(data.id)
         && data.platformName is string && data.platformName.size() >= 3 && data.platformName.size() <= 120
         && data.examYear is number && data.examYear >= 2024 && data.examYear <= 2035
         && data.retentionDays is number && data.retentionDays >= 1 && data.retentionDays <= 365
         && data.isPublic is bool
+        && (!('siteLive' in data) || data.siteLive is bool)
+        && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 400))
         && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120))
         && (!('ownerBio' in data) || (data.ownerBio is string && data.ownerBio.size() <= 2000))
         && (!('contactInfo' in data) || (data.contactInfo is string && data.contactInfo.size() <= 160))
@@ -506,7 +508,7 @@ service cloud.firestore {
         && incoming().id == settingId && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId) && isSuperAdmin() && isValidSystemSettings(incoming())
         && incoming().id == existing().id && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'examYear', 'retentionDays', 'isPublic', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'ownerPhotoSize', 'disclaimerText', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'examYear', 'retentionDays', 'isPublic', 'siteLive', 'maintenanceMessage', 'ownerName', 'ownerBio', 'contactInfo', 'ownerPhotoUrl', 'ownerPhotoSize', 'disclaimerText', 'updatedAt']);
       allow delete: if false;
     }
 

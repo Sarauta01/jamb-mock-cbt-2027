@@ -404,6 +404,8 @@ export async function syncSystemSettingsToFirestore(settings: SystemSettings): P
       examYear: settings.examYear,
       retentionDays: settings.retentionDays,
       isPublic: settings.isPublic,
+      siteLive: settings.siteLive !== false,
+      maintenanceMessage: (settings.maintenanceMessage ?? '').trim().slice(0, 400),
       ownerName: (settings.ownerName ?? '').trim().slice(0, 120),
       ownerBio: (settings.ownerBio ?? '').trim().slice(0, 2000),
       contactInfo: (settings.contactInfo ?? '').trim().slice(0, 160),

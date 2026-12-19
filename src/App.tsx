@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Lock, RefreshCw, Shield } from 'lucide-react';
 import { AdminDashboardView } from './components/AdminDashboardView.tsx';
 import { CBTExamView } from './components/CBTExamView.tsx';
 import { GuestEntryView } from './components/GuestEntryView.tsx';
@@ -45,7 +46,17 @@ interface CatalogResponse {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<AppRoute>('home');
+  const [route, setRoute] = useState<AppRoute>(() => {
+    try {
+      const h = window.location.hash.toLowerCase();
+      if (h === '#admin' || new URLSearchParams(window.location.search).has('admin')) {
+        return 'admin';
+      }
+    } catch {
+      // Ignore location access issues
+    }
+    return 'home';
+  });
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState('');
   const [subjects, setSubjects] = useState<Subject[]>(SEED_SUBJECTS);
@@ -207,6 +218,94 @@ export default function App() {
         <CBTExamView attempt={activeAttempt} onAttemptCompleted={handleAttemptCompleted} />
         <OfflineIndicator />
       </>
+    );
+  }
+
+  // Maintenance gate when administrator pauses public access (Admin Portal stays open)
+  if (!loadingCatalog && systemSettings.siteLive === false && route !== 'admin') {
+    const customMsg =
+      systemSettings.maintenanceMessage?.trim() ||
+      'This platform is temporarily paused by the administrator for updates. Please check back shortly.';
+    const rawContact = systemSettings.contactInfo?.trim() || '';
+    const contactLink = rawContact ? buildContactHref(rawContact) : null;
+
+    return (
+      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+        <header className="border-b border-slate-200 bg-white">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                <Lock className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <span className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                {systemSettings.platformName}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRoute('admin')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+              Administrator Portal
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center px-4 py-12">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-7 sm:p-9 shadow-sm space-y-5 text-center">
+            <div className="mx-auto w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-center">
+              <Lock className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
+                Public Access Temporarily Paused
+              </p>
+              <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+                {systemSettings.platformName} is Currently Offline
+              </h1>
+              <p className="text-sm leading-relaxed text-slate-600">{customMsg}</p>
+            </div>
+
+            <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => void loadCatalog()}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                Check Again
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoute('admin')}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Administrator Sign In
+              </button>
+            </div>
+
+            {rawContact && (
+              <p className="text-xs text-slate-500 pt-2 border-t border-slate-100">
+                Need help?{' '}
+                {contactLink ? (
+                  <a
+                    href={contactLink.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-emerald-800 hover:text-emerald-950 font-medium underline underline-offset-2"
+                  >
+                    {contactLink.isWhatsApp ? 'Contact on WhatsApp' : rawContact}
+                  </a>
+                ) : (
+                  rawContact
+                )}
+              </p>
+            )}
+          </div>
+        </main>
+        <OfflineIndicator />
+      </div>
     );
   }
 
