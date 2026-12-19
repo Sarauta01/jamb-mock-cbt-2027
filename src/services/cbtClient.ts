@@ -176,9 +176,11 @@ interface StoredStaticGuest {
 }
 
 let cachedHasBackend: boolean | null = null;
+let lastBackendProbeFailedAtMs = 0;
 let backendProbePromise: Promise<boolean> | null = null;
+const BACKEND_RETRY_COOLDOWN_MS = 3000;
 
-export async function isBackendAvailable(): Promise<boolean> {
+export async function isBackendAvailable(forceFresh = false): Promise<boolean> {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname.toLowerCase();
     if (
@@ -194,31 +196,44 @@ export async function isBackendAvailable(): Promise<boolean> {
       return false;
     }
   }
-  if (cachedHasBackend !== null) return cachedHasBackend;
+  if (!forceFresh) {
+    if (cachedHasBackend === true) return true;
+    if (
+      cachedHasBackend === false &&
+      Date.now() - lastBackendProbeFailedAtMs < BACKEND_RETRY_COOLDOWN_MS
+    ) {
+      return false;
+    }
+  }
   if (backendProbePromise) return backendProbePromise;
 
   backendProbePromise = (async () => {
+    const controller = new AbortController();
+    const timer =
+      typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 8000) : null;
     try {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 3000);
       const res = await fetch('/api/time', {
         method: 'GET',
         cache: 'no-store',
         signal: controller.signal,
       });
-      window.clearTimeout(timer);
       const contentType = res.headers.get('content-type') || '';
       if (!res.ok || !contentType.includes('application/json')) {
         cachedHasBackend = false;
+        lastBackendProbeFailedAtMs = Date.now();
         return false;
       }
       const data = (await res.json()) as { serverNowMs?: number };
-      cachedHasBackend = typeof data.serverNowMs === 'number';
-      return cachedHasBackend;
+      const ok = typeof data.serverNowMs === 'number';
+      cachedHasBackend = ok;
+      if (!ok) lastBackendProbeFailedAtMs = Date.now();
+      return ok;
     } catch {
       cachedHasBackend = false;
+      lastBackendProbeFailedAtMs = Date.now();
       return false;
     } finally {
+      if (timer !== null) window.clearTimeout(timer);
       backendProbePromise = null;
     }
   })();
@@ -2741,7 +2756,7 @@ export async function adminTransitionQuestionWorkflowData(
 }
 
 export async function adminFetchReferenceBooksData(token: string): Promise<ReferenceBook[]> {
-  if (!(await isBackendAvailable())) return [];
+  if (!(await isBackendAvailable(true))) return [];
   const res = await adminFetchServer(token, '/api/admin/reference-books');
   return (res.books || []) as ReferenceBook[];
 }
@@ -2750,8 +2765,8 @@ export async function adminCreateReferenceBookData(
   token: string,
   payload: { title: string; author: string; subjectId: string; academicSession?: string; notes?: string },
 ): Promise<{ book: ReferenceBook }> {
-  if (!(await isBackendAvailable())) {
-    throw new Error('Configuring reference books requires the live server backend.');
+  if (!(await isBackendAvailable(true))) {
+    throw new Error('Unable to reach the server to save reference books. Please refresh and try again.');
   }
   return (await adminFetchServer(token, '/api/admin/reference-books', {
     method: 'POST',
@@ -2763,8 +2778,8 @@ export async function adminDeleteReferenceBookData(
   token: string,
   bookId: string,
 ): Promise<{ deleted: true; bookId: string }> {
-  if (!(await isBackendAvailable())) {
-    throw new Error('Managing reference books requires the live server backend.');
+  if (!(await isBackendAvailable(true))) {
+    throw new Error('Unable to reach the server to manage reference books. Please refresh and try again.');
   }
   return (await adminFetchServer(token, `/api/admin/reference-books/${encodeURIComponent(bookId)}`, {
     method: 'DELETE',
@@ -2775,8 +2790,8 @@ export async function adminExtractPdfTextData(
   token: string,
   file: File,
 ): Promise<{ text: string; totalPages: number; truncated: boolean }> {
-  if (!(await isBackendAvailable())) {
-    throw new Error('PDF text extraction requires the live server backend.');
+  if (!(await isBackendAvailable(true))) {
+    throw new Error('Unable to reach the server to extract PDF text. Please refresh and try again.');
   }
   const res = await fetch('/api/admin/reference-books/extract-pdf', {
     method: 'POST',
@@ -2793,13 +2808,36 @@ export async function adminExtractPdfTextData(
   return json as { text: string; totalPages: number; truncated: boolean };
 }
 
+export async function adminExtractDocxTextData(
+  token: string,
+  file: File,
+): Promise<{ text: string; truncated: boolean }> {
+  if (!(await isBackendAvailable(true))) {
+    throw new Error('Unable to reach the server to extract Word document text. Please refresh and try again.');
+  }
+  const res = await fetch('/api/admin/reference-books/extract-docx', {
+    method: 'POST',
+    headers: {
+      'Content-Type':
+        file.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      Authorization: `Bearer ${token}`,
+    },
+    body: file,
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || 'Unable to extract text from Word document.');
+  }
+  return json as { text: string; truncated: boolean };
+}
+
 export async function adminAddReferenceChunkData(
   token: string,
   bookId: string,
   payload: { label: string; chapter?: string; pageRange?: string; content: string; subjectIdCheck?: string },
 ): Promise<{ book: ReferenceBook }> {
-  if (!(await isBackendAvailable())) {
-    throw new Error('Reference book uploads require the live server backend.');
+  if (!(await isBackendAvailable(true))) {
+    throw new Error('Unable to reach the server to save this excerpt. Please refresh and try again.');
   }
   return (await adminFetchServer(token, `/api/admin/reference-books/${encodeURIComponent(bookId)}/chunks`, {
     method: 'POST',
@@ -2812,8 +2850,8 @@ export async function adminDeleteReferenceChunkData(
   bookId: string,
   chunkId: string,
 ): Promise<{ book: ReferenceBook }> {
-  if (!(await isBackendAvailable())) {
-    throw new Error('Managing reference excerpts requires the live server backend.');
+  if (!(await isBackendAvailable(true))) {
+    throw new Error('Unable to reach the server to remove this excerpt. Please refresh and try again.');
   }
   return (await adminFetchServer(
     token,
@@ -2841,8 +2879,10 @@ export async function adminGenerateAiDraftsData(
   duplicateWarnings: DuplicatePair[];
   usedReferenceChunk: boolean;
 }> {
-  if (!(await isBackendAvailable())) {
-    throw new Error('AI question generation requires the live server backend.');
+  if (!(await isBackendAvailable(true))) {
+    throw new Error(
+      'Unable to reach the server for AI question generation. Please refresh the page and try again.',
+    );
   }
   return (await adminFetchServer(token, '/api/admin/ai/generate-questions', {
     method: 'POST',
@@ -3000,3 +3040,49 @@ export async function adminDeleteMessageData(
   await deleteDirectMessageFromFirestore(messageId);
 }
 
+async function deleteAllDocsInCollection(collectionName: string): Promise<number> {
+  const snap = await getDocs(collection(db, collectionName));
+  if (snap.empty) return 0;
+  let deleted = 0;
+  const docs = snap.docs;
+  for (let i = 0; i < docs.length; i += 400) {
+    const batch = writeBatch(db);
+    const slice = docs.slice(i, i + 400);
+    for (const d of slice) {
+      batch.delete(d.ref);
+    }
+    await batch.commit();
+    deleted += slice.length;
+  }
+  return deleted;
+}
+
+export async function adminClearPracticeData(token: string): Promise<{
+  serverCleared: boolean;
+  firestoreDeleted: number;
+}> {
+  let serverCleared = false;
+  if (await isBackendAvailable(true)) {
+    await adminFetchServer(token, '/api/admin/practice-data/clear', {
+      method: 'POST',
+    });
+    serverCleared = true;
+  } else {
+    await verifyStaticAdmin();
+  }
+
+  let firestoreDeleted = 0;
+  if (auth.currentUser) {
+    const collections = [
+      'attempt_answers',
+      'examination_results',
+      'examination_attempts',
+      'guest_recovery_tokens',
+    ];
+    for (const name of collections) {
+      firestoreDeleted += await deleteAllDocsInCollection(name).catch(() => 0);
+    }
+  }
+
+  return { serverCleared, firestoreDeleted };
+}

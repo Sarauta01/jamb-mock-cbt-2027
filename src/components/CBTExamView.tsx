@@ -21,6 +21,7 @@ import type {
 } from '../types/cbt.ts';
 import { computeRemainingSeconds } from '../utils/examLogic.ts';
 import { useQuestionCopyGuard } from '../utils/copyProtection.ts';
+import { resolveCbtKeyboardAction, stepQuestionIndex } from '../utils/keyboardNav.ts';
 import { MOCK_QUESTION_HEADING } from '../utils/validation.ts';
 import {
   fetchServerTimeMs,
@@ -63,8 +64,12 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
   const [imgErrorIds, setImgErrorIds] = useState<Record<string, boolean>>({});
 
   const autoSubmittedRef = useRef(false);
+  const submittingRef = useRef(false);
   const answersRef = useRef(answers);
   answersRef.current = answers;
+  const pendingQueueRef = useRef(pendingQueue);
+  pendingQueueRef.current = pendingQueue;
+  const inFlightSaveRef = useRef<Promise<void> | null>(null);
   const { notice: copyNotice, guardProps } = useQuestionCopyGuard(true);
 
   const currentQuestion = attempt.questions[currentIndex];
@@ -126,58 +131,69 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
     return () => window.clearInterval(timer);
   }, []);
 
-  const flushUpdates = async (batch: AttemptAnswerState[]) => {
-    if (batch.length === 0) return;
-    setSyncState('saving');
-    setSyncMessage('Saving...');
-    try {
-      const data = await saveExamAnswersData({
-        attemptId: attempt.attemptId,
-        attemptToken: attempt.attemptToken,
-        updates: batch,
-      });
-      if (data.expired && data.result) {
-        localStorage.removeItem(BACKUP_STORAGE_KEY);
-        onAttemptCompleted(data.result);
-        return;
-      }
+  const flushUpdates = (batch: AttemptAnswerState[]): Promise<void> => {
+    if (batch.length === 0) return Promise.resolve();
+    const task = (async () => {
+      setSyncState('saving');
+      setSyncMessage('Saving...');
+      try {
+        const data = await saveExamAnswersData({
+          attemptId: attempt.attemptId,
+          attemptToken: attempt.attemptToken,
+          updates: batch,
+        });
+        if (data.expired && data.result) {
+          localStorage.removeItem(BACKUP_STORAGE_KEY);
+          onAttemptCompleted(data.result);
+          return;
+        }
 
-      if (typeof data.serverNowMs === 'number') {
-        setServerOffsetMs(data.serverNowMs - Date.now());
-      }
+        if (typeof data.serverNowMs === 'number') {
+          setServerOffsetMs(data.serverNowMs - Date.now());
+        }
 
-      setPendingQueue((prev) => {
-        const next = { ...prev };
-        for (const item of batch) {
-          if (next[item.questionId]?.updatedAtMs === item.updatedAtMs) {
-            delete next[item.questionId];
+        setPendingQueue((prev) => {
+          const next = { ...prev };
+          for (const item of batch) {
+            if (next[item.questionId]?.updatedAtMs === item.updatedAtMs) {
+              delete next[item.questionId];
+            }
           }
-        }
-        return next;
-      });
-      setSyncState('saved');
-      setSyncMessage('Saved to server');
-    } catch (err) {
-      setPendingQueue((prev) => {
-        const next = { ...prev };
-        for (const item of batch) {
-          next[item.questionId] = item;
-        }
-        return next;
-      });
-      setSyncState('error');
-      setSyncMessage(
-        err instanceof Error
-          ? `Sync paused (${err.message}). Answers kept safely on device.`
-          : 'Connection interrupted. Answers kept safely on device.',
-      );
-    }
+          pendingQueueRef.current = next;
+          return next;
+        });
+        setSyncState('saved');
+        setSyncMessage('Saved to server');
+      } catch (err) {
+        setPendingQueue((prev) => {
+          const next = { ...prev };
+          for (const item of batch) {
+            next[item.questionId] = item;
+          }
+          pendingQueueRef.current = next;
+          return next;
+        });
+        setSyncState('error');
+        setSyncMessage(
+          err instanceof Error
+            ? `Sync paused (${err.message}). Answers kept safely on device.`
+            : 'Connection interrupted. Answers kept safely on device.',
+        );
+      }
+    })();
+
+    inFlightSaveRef.current = task.finally(() => {
+      if (inFlightSaveRef.current === task) {
+        inFlightSaveRef.current = null;
+      }
+    });
+    return task;
   };
 
   // Automatic flush when network reconnects
   useEffect(() => {
     const handleOnline = () => {
-      const queued = Object.values(pendingQueue);
+      const queued = Object.values(pendingQueueRef.current);
       if (queued.length > 0) {
         void flushUpdates(queued);
       }
@@ -188,28 +204,54 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
   }, [pendingQueue]);
 
   const updateAnswer = (questionId: string, patch: { selectedOption?: AnswerChoice; isFlagged?: boolean }) => {
+    const prev = answersRef.current[questionId];
+    const nextSelected = patch.selectedOption !== undefined ? patch.selectedOption : (prev?.selectedOption ?? '');
+    const nextFlagged = patch.isFlagged !== undefined ? patch.isFlagged : (prev?.isFlagged ?? false);
+
+    // Avoid duplicate saves/records when pressing the already-selected option key again
+    if (prev && prev.selectedOption === nextSelected && prev.isFlagged === nextFlagged) {
+      return;
+    }
+
     const now = Date.now();
-    const prev = answersRef.current[questionId] ?? {
-      questionId,
-      selectedOption: '' as AnswerChoice,
-      isFlagged: false,
-      updatedAtMs: now,
-    };
     const nextItem: AttemptAnswerState = {
       questionId,
-      selectedOption: patch.selectedOption !== undefined ? patch.selectedOption : prev.selectedOption,
-      isFlagged: patch.isFlagged !== undefined ? patch.isFlagged : prev.isFlagged,
+      selectedOption: nextSelected,
+      isFlagged: nextFlagged,
       updatedAtMs: now,
     };
-    setAnswers((curr) => ({ ...curr, [questionId]: nextItem }));
+    const nextAnswers = { ...answersRef.current, [questionId]: nextItem };
+    answersRef.current = nextAnswers;
+    setAnswers(nextAnswers);
+    setPendingQueue((curr) => {
+      const nextQueue = { ...curr, [questionId]: nextItem };
+      pendingQueueRef.current = nextQueue;
+      return nextQueue;
+    });
     void flushUpdates([nextItem]);
   };
 
+  const navigateQuestion = (direction: 'next' | 'previous') => {
+    const currentQ = attempt.questions[currentIndex];
+    if (currentQ) {
+      const queuedCurrent = pendingQueueRef.current[currentQ.id];
+      if (queuedCurrent && !inFlightSaveRef.current) {
+        void flushUpdates([queuedCurrent]);
+      }
+    }
+    setCurrentIndex((i) => stepQuestionIndex(i, direction, attempt.questions.length));
+  };
+
   const performSubmission = async (reason: 'manual' | 'time_expired') => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError('');
     try {
-      const queued = Object.values(pendingQueue);
+      if (inFlightSaveRef.current) {
+        await inFlightSaveRef.current.catch(() => undefined);
+      }
+      const queued = Object.values(pendingQueueRef.current);
       if (queued.length > 0 && reason === 'manual') {
         await saveExamAnswersData({
           attemptId: attempt.attemptId,
@@ -226,6 +268,7 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
       localStorage.removeItem(BACKUP_STORAGE_KEY);
       onAttemptCompleted(result);
     } catch (err) {
+      submittingRef.current = false;
       setSubmitError(
         err instanceof Error ? err.message : 'Network error during submission. Please retry.',
       );
@@ -233,29 +276,91 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
     }
   };
 
-  // Keyboard shortcuts for desktop CBT parity (A/B/C/D, Left/Right arrows)
+  // Single ref-backed keyboard listener for complete keyboard-only CBT navigation
+  // (A/B/C/D answer, P/N or arrows navigate, F flag, S open submit, Y confirm, R cancel)
+  const keyStateRef = useRef({
+    currentQuestion,
+    showConfirmModal,
+    showMobileGrid,
+    submitting,
+    updateAnswer,
+    navigateQuestion,
+    performSubmission,
+  });
+  keyStateRef.current = {
+    currentQuestion,
+    showConfirmModal,
+    showMobileGrid,
+    submitting,
+    updateAnswer,
+    navigateQuestion,
+    performSubmission,
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showConfirmModal) return;
+      const s = keyStateRef.current;
       const target = e.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      const enclosingDialog = target?.closest?.('[role="dialog"]') as HTMLElement | null;
+      const isInsideUnrelatedDialog = Boolean(
+        enclosingDialog && enclosingDialog.dataset.submitDialog !== 'true',
+      );
 
-      const key = e.key.toUpperCase();
-      if (currentQuestion && ['A', 'B', 'C', 'D'].includes(key)) {
-        updateAnswer(currentQuestion.id, { selectedOption: key as OptionLetter });
-      } else if (e.key === 'ArrowRight') {
-        setCurrentIndex((i) => Math.min(attempt.questions.length - 1, i + 1));
-      } else if (e.key === 'ArrowLeft') {
-        setCurrentIndex((i) => Math.max(0, i - 1));
-      } else if (key === 'F' && currentQuestion) {
-        const flagged = Boolean(answersRef.current[currentQuestion.id]?.isFlagged);
-        updateAnswer(currentQuestion.id, { isFlagged: !flagged });
+      const action = resolveCbtKeyboardAction(
+        {
+          key: e.key,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          altKey: e.altKey,
+          repeat: e.repeat,
+          targetTagName: target?.tagName ?? null,
+          isContentEditable: Boolean(target?.isContentEditable),
+          isInsideUnrelatedDialog,
+        },
+        {
+          isConfirmModalOpen: s.showConfirmModal,
+          isMobileGridOpen: s.showMobileGrid,
+          isSubmitting: s.submitting || submittingRef.current,
+          hasCurrentQuestion: Boolean(s.currentQuestion),
+        },
+      );
+
+      if (action.type === 'none') return;
+      e.preventDefault();
+
+      switch (action.type) {
+        case 'select_option':
+          if (s.currentQuestion) {
+            s.updateAnswer(s.currentQuestion.id, { selectedOption: action.option });
+          }
+          break;
+        case 'next_question':
+          s.navigateQuestion('next');
+          break;
+        case 'previous_question':
+          s.navigateQuestion('previous');
+          break;
+        case 'toggle_flag':
+          if (s.currentQuestion) {
+            const flagged = Boolean(answersRef.current[s.currentQuestion.id]?.isFlagged);
+            s.updateAnswer(s.currentQuestion.id, { isFlagged: !flagged });
+          }
+          break;
+        case 'open_submit_confirm':
+          setShowConfirmModal(true);
+          break;
+        case 'confirm_submit':
+          void s.performSubmission('manual');
+          break;
+        case 'cancel_submit':
+          setShowConfirmModal(false);
+          break;
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentQuestion, attempt.questions.length, showConfirmModal]);
+  }, []);
 
   const subjectQuestions = useMemo(() => {
     return attempt.questions.filter((q) => q.subjectId === activeSubjectId);
@@ -327,11 +432,15 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
 
             <button
               type="button"
+              aria-keyshortcuts="S"
               onClick={() => setShowConfirmModal(true)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" aria-hidden="true" />
-              Submit
+              <span>Submit</span>
+              <kbd className="hidden sm:inline-block rounded bg-emerald-900/60 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-emerald-100">
+                S
+              </kbd>
             </button>
           </div>
         </div>
@@ -479,6 +588,7 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
+                  aria-keyshortcuts={letter}
                   onClick={() => updateAnswer(currentQuestion.id, { selectedOption: letter })}
                   className={`w-full min-h-[56px] text-left rounded-xl border p-4 flex items-start gap-3.5 transition-colors cursor-pointer ${
                     isSelected
@@ -505,42 +615,77 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
           </div>
 
           {/* Previous & Next Navigation */}
-          <div className="flex items-center justify-between gap-4 pt-4 border-t border-slate-200">
-            <button
-              type="button"
-              disabled={currentIndex === 0}
-              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-3 min-h-[48px] text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-              Previous
-            </button>
-
-            <span className="text-xs text-slate-500 font-mono-tabular hidden sm:inline">
-              Answered {stats.answered} / {attempt.totalQuestions}
-            </span>
-
-            {currentIndex < attempt.questions.length - 1 ? (
+          <div className="space-y-3 pt-4 border-t border-slate-200">
+            <div className="flex items-center justify-between gap-4">
               <button
                 type="button"
-                onClick={() =>
-                  setCurrentIndex((i) => Math.min(attempt.questions.length - 1, i + 1))
-                }
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-800 px-5 py-3 min-h-[48px] text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+                disabled={currentIndex === 0}
+                aria-keyshortcuts="P ArrowLeft"
+                onClick={() => navigateQuestion('previous')}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-3 min-h-[48px] text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
               >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                <span>Previous</span>
+                <kbd className="hidden sm:inline-block rounded bg-slate-100 border border-slate-300 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600">
+                  P
+                </kbd>
+              </button>
+
+              <span className="text-xs text-slate-500 font-mono-tabular hidden sm:inline">
+                Answered {stats.answered} / {attempt.totalQuestions}
+              </span>
+
+              {currentIndex < attempt.questions.length - 1 ? (
+                <button
+                  type="button"
+                  aria-keyshortcuts="N ArrowRight"
+                  onClick={() => navigateQuestion('next')}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-800 px-5 py-3 min-h-[48px] text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+                >
+                  <span>Next</span>
+                  <kbd className="hidden sm:inline-block rounded bg-emerald-950/60 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-emerald-100">
+                    N
+                  </kbd>
+                  <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-keyshortcuts="S"
+                  onClick={() => setShowConfirmModal(true)}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-800 px-5 py-3 min-h-[48px] text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
+                >
+                  <span>Review &amp; Submit</span>
+                  <kbd className="hidden sm:inline-block rounded bg-emerald-950/60 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-emerald-100">
+                    S
+                  </kbd>
+                  <Send className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="hidden sm:flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+              <span>
+                <kbd className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono-tabular font-semibold text-slate-700">A–D</kbd>{' '}
+                Select Option
+              </span>
+              <span>
+                <kbd className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono-tabular font-semibold text-slate-700">P</kbd>{' '}
+                Previous
+              </span>
+              <span>
+                <kbd className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono-tabular font-semibold text-slate-700">N</kbd>{' '}
                 Next
-                <ChevronRight className="w-4 h-4" aria-hidden="true" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowConfirmModal(true)}
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-800 px-5 py-3 min-h-[48px] text-sm font-semibold text-white hover:bg-emerald-900 cursor-pointer"
-              >
-                Review & Submit
-                <Send className="w-4 h-4" aria-hidden="true" />
-              </button>
-            )}
+              </span>
+              <span>
+                <kbd className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono-tabular font-semibold text-slate-700">F</kbd>{' '}
+                Flag
+              </span>
+              <span>
+                <kbd className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono-tabular font-semibold text-slate-700">S</kbd>{' '}
+                Submit
+              </span>
+            </div>
           </div>
         </section>
 
@@ -666,6 +811,7 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
         <div
           role="dialog"
           aria-modal="true"
+          data-submit-dialog="true"
           aria-labelledby="submit-modal-title"
           className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
         >
@@ -708,18 +854,28 @@ export const CBTExamView: React.FC<CBTExamViewProps> = ({ attempt, onAttemptComp
               <button
                 type="button"
                 disabled={submitting}
+                aria-keyshortcuts="R"
                 onClick={() => setShowConfirmModal(false)}
-                className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
               >
-                Continue Exam
+                <span>Return to Exam</span>
+                <kbd className="hidden sm:inline-block rounded bg-slate-100 border border-slate-300 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600">
+                  R
+                </kbd>
               </button>
               <button
                 type="button"
                 disabled={submitting}
+                aria-keyshortcuts="Y"
                 onClick={() => void performSubmission('manual')}
-                className="px-5 py-2.5 rounded-lg bg-emerald-800 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-800 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-60 cursor-pointer"
               >
-                {submitting ? 'Submitting...' : 'Confirm Submission'}
+                <span>{submitting ? 'Submitting...' : 'Confirm Submission'}</span>
+                {!submitting && (
+                  <kbd className="hidden sm:inline-block rounded bg-emerald-950/60 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-emerald-100">
+                    Y
+                  </kbd>
+                )}
               </button>
             </div>
           </div>

@@ -22,9 +22,10 @@ import {
   adminAddReferenceChunkData,
   adminCreateReferenceBookData,
   adminCreateTopicData,
+  adminDeleteQuestionData,
   adminDeleteReferenceBookData,
   adminDeleteReferenceChunkData,
-  adminExtractPdfTextData,
+  adminExtractDocxTextData,
   adminFetchDuplicateQuestionsData,
   adminFetchReferenceBooksData,
   adminGenerateAiDraftsData,
@@ -353,6 +354,7 @@ interface DuplicateReviewPanelProps {
   idToken: string;
   subjects: Subject[];
   questions: QuestionFull[];
+  onDeleted?: (deletedId: string) => Promise<void>;
   onError: (message: string) => void;
 }
 
@@ -360,11 +362,14 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
   idToken,
   subjects,
   questions,
+  onDeleted,
   onError,
 }) => {
   const [filterSubject, setFilterSubject] = useState('all');
   const [pairs, setPairs] = useState<DuplicatePair[]>([]);
   const [loading, setLoading] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const qById = useMemo(() => {
     const map = new Map<string, QuestionFull>();
@@ -388,6 +393,64 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
     void loadPairs(filterSubject);
   }, [idToken, filterSubject]);
 
+  const handleDeleteDuplicate = async (questionId: string) => {
+    setDeletingId(questionId);
+    try {
+      await adminDeleteQuestionData(idToken, questionId);
+      setPairs((prev) =>
+        prev.filter((p) => p.questionAId !== questionId && p.questionBId !== questionId),
+      );
+      setConfirmDeleteId(null);
+      if (onDeleted) {
+        await onDeleted(questionId);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to delete duplicate question.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const renderDeleteControl = (questionId: string, label: string) => {
+    const isConfirming = confirmDeleteId === questionId;
+    const isDeleting = deletingId === questionId;
+    if (isConfirming) {
+      return (
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={isDeleting}
+            onClick={() => void handleDeleteDuplicate(questionId)}
+            className="inline-flex items-center gap-1 rounded bg-red-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+          >
+            <Trash2 className="w-3 h-3" aria-hidden="true" />
+            {isDeleting ? 'Deleting...' : 'Confirm'}
+          </button>
+          <button
+            type="button"
+            disabled={isDeleting}
+            onClick={() => setConfirmDeleteId(null)}
+            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Cancel
+          </button>
+        </div>
+      );
+    }
+    return (
+      <button
+        type="button"
+        disabled={deletingId !== null}
+        aria-label={`Delete ${label} (${questionId})`}
+        onClick={() => setConfirmDeleteId(questionId)}
+        className="inline-flex items-center gap-1 rounded border border-red-200 bg-white px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer shrink-0"
+      >
+        <Trash2 className="w-3 h-3" aria-hidden="true" />
+        Delete
+      </button>
+    );
+  };
+
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
       <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -397,7 +460,7 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
             Duplicate &amp; Similarity Review ({pairs.length})
           </h3>
           <p className="text-xs text-slate-600 mt-0.5">
-            Flagged pairs are advisory only. No questions are ever deleted automatically.
+            Review flagged pairs side by side and delete whichever duplicate copy you do not need.
           </p>
         </div>
 
@@ -450,16 +513,22 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
                   </span>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1">
-                    <p className="font-mono-tabular text-slate-500">
-                      Question A · {pair.questionAId} ({qA?.status ?? pair.questionAStatus})
-                    </p>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-mono-tabular text-slate-500">
+                        Question A · {pair.questionAId} ({qA?.status ?? pair.questionAStatus})
+                      </p>
+                      {renderDeleteControl(pair.questionAId, 'Question A')}
+                    </div>
                     <p className="text-slate-900">{pair.questionAText}</p>
                   </div>
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1">
-                    <p className="font-mono-tabular text-slate-500">
-                      Question B · {pair.questionBId} ({qB?.status ?? pair.questionBStatus})
-                    </p>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-mono-tabular text-slate-500">
+                        Question B · {pair.questionBId} ({qB?.status ?? pair.questionBStatus})
+                      </p>
+                      {renderDeleteControl(pair.questionBId, 'Question B')}
+                    </div>
                     <p className="text-slate-900">{pair.questionBText}</p>
                   </div>
                 </div>
@@ -494,7 +563,6 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
   const [showAddBook, setShowAddBook] = useState(initialBooks.length === 0);
   const [newBookTitle, setNewBookTitle] = useState('');
   const [newBookAuthor, setNewBookAuthor] = useState('');
-  const [newBookSubjectId, setNewBookSubjectId] = useState(subjects[0]?.id || 'eng');
   const [newBookSession, setNewBookSession] = useState('2026/2027');
   const [newBookNotes, setNewBookNotes] = useState('');
   const [creatingBook, setCreatingBook] = useState(false);
@@ -504,8 +572,9 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
   const [pageRange, setPageRange] = useState('');
   const [content, setContent] = useState('');
   const [saving, setSaving] = useState(false);
-  const [extractingPdf, setExtractingPdf] = useState(false);
-  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+  const [extractingFile, setExtractingFile] = useState(false);
+  const [isDragActive, setIsDragActive] = useState(false);
+  const [fileNotice, setFileNotice] = useState<string | null>(null);
 
   const loadBooks = async () => {
     try {
@@ -535,7 +604,7 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
       const res = await adminCreateReferenceBookData(idToken, {
         title: newBookTitle.trim(),
         author: newBookAuthor.trim(),
-        subjectId: newBookSubjectId,
+        subjectId: 'eng',
         academicSession: newBookSession.trim() || '2026/2027',
         notes: newBookNotes.trim() || undefined,
       });
@@ -571,60 +640,68 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
     }
   };
 
-  const MAX_PDF_BYTES = 40 * 1024 * 1024;
+  const MAX_DOC_BYTES = 50 * 1024 * 1024;
+
+  const processUploadedFile = async (file: File) => {
+    setFileNotice(null);
+
+    const isLegacyDoc = /\.doc$/i.test(file.name) && !/\.docx$/i.test(file.name);
+    if (isLegacyDoc) {
+      onError(
+        'Legacy binary DOC files cannot be extracted directly. Please re-save as DOCX, or paste the text directly.',
+      );
+      return;
+    }
+
+    const isDocx =
+      file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      /\.docx$/i.test(file.name);
+    if (!isDocx) {
+      onError(
+        'Only DOCX files (up to 50 MB) are allowed for upload. You can also paste your reading passage directly below.',
+      );
+      return;
+    }
+
+    if (file.size > MAX_DOC_BYTES) {
+      onError('DOCX file exceeds the 50 MB maximum upload size.');
+      return;
+    }
+
+    setExtractingFile(true);
+    try {
+      const extracted = await adminExtractDocxTextData(idToken, file);
+      setContent(extracted.text);
+      if (!label.trim()) {
+        setLabel(file.name.replace(/\.docx$/i, ''));
+      }
+      setFileNotice(
+        extracted.truncated
+          ? 'Extracted text from Word document (DOCX). Text was trimmed to fit the 500 KB excerpt limit—review below before saving.'
+          : 'Extracted text from Word document (DOCX). Review below and save when ready.',
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to extract text from Word document.');
+    } finally {
+      setExtractingFile(false);
+    }
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setPdfNotice(null);
+    await processUploadedFile(file);
+  };
 
-    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-    if (isPdf) {
-      if (file.size > MAX_PDF_BYTES) {
-        onError('PDF file exceeds the 40 MB maximum upload size.');
-        return;
-      }
-      setExtractingPdf(true);
-      try {
-        const extracted = await adminExtractPdfTextData(idToken, file);
-        setContent(extracted.text);
-        if (!label.trim()) {
-          setLabel(file.name.replace(/\.pdf$/i, ''));
-        }
-        if (!pageRange.trim() && extracted.totalPages > 0) {
-          setPageRange(extracted.totalPages === 1 ? '1' : `1–${extracted.totalPages}`);
-        }
-        setPdfNotice(
-          extracted.truncated
-            ? `Extracted text from ${extracted.totalPages} page(s). Text was trimmed to fit the 500 KB excerpt limit—review below before saving.`
-            : `Extracted text from ${extracted.totalPages} page(s). Review below and click Save Reference Excerpt to use it with AI.`,
-        );
-      } catch (err) {
-        onError(err instanceof Error ? err.message : 'Unable to extract text from PDF.');
-      } finally {
-        setExtractingPdf(false);
-      }
-      return;
+  const handleDrop = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    setIsDragActive(false);
+    if (extractingFile) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void processUploadedFile(file);
     }
-
-    if (file.size > MAX_CHUNK_BYTES) {
-      onError('Excerpt file exceeds the 500 KB maximum size limit.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = String(reader.result || '');
-      if (new Blob([text]).size > MAX_CHUNK_BYTES) {
-        onError('Excerpt content exceeds 500 KB.');
-        return;
-      }
-      setContent(text);
-      if (!label.trim()) {
-        setLabel(file.name.replace(/\.(txt|md)$/i, ''));
-      }
-    };
-    reader.readAsText(file);
   };
 
   const handleAddChunk = async (e: React.FormEvent) => {
@@ -652,7 +729,7 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
       setChapter('');
       setPageRange('');
       setContent('');
-      setPdfNotice(null);
+      setFileNotice(null);
       await onUpdated(`Saved reference excerpt to "${res.book.title}".`);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to upload reference excerpt.');
@@ -683,9 +760,10 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
               <BookOpen className="w-4 h-4 text-emerald-800" aria-hidden="true" />
               Reference Books &amp; Texts
             </h3>
-            <p className="text-xs text-slate-600">
-              Add your own reference books and upload authorized `.pdf` (up to 40 MB), `.txt`, or
-              `.md` excerpts (max 500 KB extracted text per chunk) for grounded AI drafts.
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Dedicated to <strong>Use of English (ENG)</strong> reading comprehension. Register a
+              book, then upload an authorized DOCX file (up to 50 MB)—or paste the passage directly
+              (up to 500 KB of extracted text per excerpt).
             </p>
           </div>
           <button
@@ -723,18 +801,13 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <select
-                aria-label="Subject for reference book"
-                value={newBookSubjectId}
-                onChange={(e) => setNewBookSubjectId(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              <div
+                aria-label="Course locked to Use of English"
+                className="rounded-lg border border-emerald-300 bg-emerald-100/70 px-3 py-1.5 text-xs font-semibold text-emerald-950 flex items-center justify-between gap-2"
               >
-                {subjects.map((sub) => (
-                  <option key={sub.id} value={sub.id}>
-                    {sub.name} ({sub.code})
-                  </option>
-                ))}
-              </select>
+                <span>Use of English (ENG)</span>
+                <span className="text-[10px] uppercase tracking-wide text-emerald-800">Locked</span>
+              </div>
               <input
                 type="text"
                 maxLength={30}
@@ -763,15 +836,11 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
           </form>
         )}
 
-        <div className="space-y-2.5">
-          {books.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-xs text-slate-600">
-              No reference books configured yet. Add a book above to start uploading `.pdf`, `.txt`,
-              or `.md` excerpts for AI question generation.
-            </div>
-          ) : (
-            books.map((book) => {
-              const subName = subjects.find((s) => s.id === book.subjectId)?.name ?? book.subjectId.toUpperCase();
+        {books.length > 0 && (
+          <div className="space-y-2.5">
+            {books.map((book) => {
+              const subName =
+                subjects.find((s) => s.id === book.subjectId)?.name ?? 'Use of English';
               const isSelected = selectedBook?.id === book.id;
               return (
                 <div
@@ -791,7 +860,7 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
                       <p className="text-sm font-bold text-slate-900">{book.title}</p>
                       <p className="text-xs text-slate-600">by {book.author}</p>
                       <p className="text-[11px] font-semibold text-emerald-800">
-                        Locked to {subName} · {book.chunks.length} excerpt(s)
+                        {subName} · {book.chunks.length} excerpt(s)
                       </p>
                     </button>
                     <div className="flex flex-col items-end gap-2 shrink-0">
@@ -817,142 +886,172 @@ export const ReferenceBooksPanel: React.FC<ReferenceBooksPanelProps> = ({
                   </div>
                 </div>
               );
-            })
-          )}
-        </div>
+            })}
+          </div>
+        )}
       </div>
 
       <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-        {selectedBook ? (
-          <>
-            <div className="border-b border-slate-200 pb-3">
-              <p className="text-xs font-semibold text-emerald-800">UPLOAD EXCERPT</p>
-              <h4 className="text-base font-bold text-slate-900">{selectedBook.title}</h4>
-              <p className="text-xs text-slate-600">
-                No fabricated chapters or passages are stored. Paste or upload authorized text
-                excerpts below (max 500 KB).
-              </p>
+        <div className="border-b border-slate-200 pb-3">
+          <p className="text-xs font-semibold text-emerald-800 uppercase tracking-wide">
+            Upload or Paste Excerpt
+          </p>
+          <h4 className="text-base font-bold text-slate-900">
+            {selectedBook ? selectedBook.title : 'Use of English (ENG) Reading Passage'}
+          </h4>
+          <p className="text-xs text-slate-600">
+            Upload an authorized document below or paste verified text directly for AI reading
+            comprehension drafting (up to 500 KB per excerpt).
+          </p>
+        </div>
+
+        <form onSubmit={handleAddChunk} className="space-y-3.5">
+          <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!extractingFile) setIsDragActive(true);
+            }}
+            onDragLeave={() => setIsDragActive(false)}
+            onDrop={handleDrop}
+            className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors cursor-pointer ${
+              isDragActive
+                ? 'border-emerald-700 bg-emerald-50/70'
+                : 'border-slate-300 bg-slate-50/80 hover:border-emerald-600 hover:bg-emerald-50/30'
+            } ${extractingFile ? 'opacity-60 pointer-events-none' : ''}`}
+          >
+            <Upload className="w-5 h-5 text-emerald-800" aria-hidden="true" />
+            <span className="text-xs font-semibold text-slate-900">
+              {extractingFile
+                ? 'Extracting text from your DOCX document...'
+                : 'Drop a DOCX file here, or click to upload'}
+            </span>
+            <span className="text-[11px] text-slate-500">
+              DOCX files only (up to 50 MB)
+            </span>
+            <input
+              type="file"
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              disabled={extractingFile}
+              onChange={(e) => void handleFileUpload(e)}
+              className="hidden"
+            />
+          </label>
+
+          {fileNotice && (
+            <div
+              role="status"
+              className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
+            >
+              {fileNotice}
             </div>
+          )}
 
-            <form onSubmit={handleAddChunk} className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  value={label}
-                  onChange={(e) => setLabel(e.target.value)}
-                  placeholder="Excerpt label (e.g., Opening Scene)"
-                  className="sm:col-span-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  value={chapter}
-                  onChange={(e) => setChapter(e.target.value)}
-                  placeholder="Section / Chapter tag (optional)"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  value={pageRange}
-                  onChange={(e) => setPageRange(e.target.value)}
-                  placeholder="Page range (e.g., 12–15)"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input
+              type="text"
+              required
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Excerpt label (e.g., Chapter 1)"
+              className="sm:col-span-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+            <input
+              type="text"
+              value={chapter}
+              onChange={(e) => setChapter(e.target.value)}
+              placeholder="Section / Chapter tag (optional)"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+            <input
+              type="text"
+              value={pageRange}
+              onChange={(e) => setPageRange(e.target.value)}
+              placeholder="Page range (e.g., 12–15)"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer ${
-                    extractingPdf ? 'opacity-60 pointer-events-none' : ''
-                  }`}
-                >
-                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                  {extractingPdf ? 'Extracting PDF text...' : 'Load .pdf / .txt / .md file'}
-                  <input
-                    type="file"
-                    accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
-                    disabled={extractingPdf}
-                    onChange={(e) => void handleFileUpload(e)}
-                    className="hidden"
-                  />
-                </label>
-                <span className="text-[11px] font-mono-tabular text-slate-500">
-                  {Math.ceil(new Blob([content]).size / 1024)} KB / 500 KB max
-                </span>
-              </div>
-
-              {pdfNotice && (
-                <div
-                  role="status"
-                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
-                >
-                  {pdfNotice}
-                </div>
-              )}
-
-              <textarea
-                rows={5}
-                required
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="Paste verified excerpt text here, or load a .pdf, .txt, or .md file above..."
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-
-              <button
-                type="submit"
-                disabled={saving || extractingPdf}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 cursor-pointer"
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="reference-excerpt-text"
+                className="text-xs font-semibold text-slate-700"
               >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                {saving ? 'Saving Excerpt...' : 'Save Reference Excerpt'}
-              </button>
-            </form>
-
-            <div className="border-t border-slate-200 pt-4 space-y-2.5">
-              <h5 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                Uploaded Excerpts ({selectedBook.chunks.length})
-              </h5>
-              {selectedBook.chunks.length === 0 ? (
-                <p className="text-xs text-slate-500">
-                  No excerpts uploaded yet. Upload text above before selecting this book for AI
-                  question drafting.
-                </p>
-              ) : (
-                <div className="space-y-2 max-h-[260px] overflow-y-auto">
-                  {selectedBook.chunks.map((chunk) => (
-                    <div
-                      key={chunk.id}
-                      className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex items-start justify-between gap-3"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <p className="text-xs font-bold text-slate-900">
-                          {chunk.label}
-                          {chunk.chapter ? ` · ${chunk.chapter}` : ''}
-                          {chunk.pageRange ? ` · pp. ${chunk.pageRange}` : ''}
-                        </p>
-                        <p className="text-xs text-slate-600 line-clamp-2">{chunk.content}</p>
-                        <p className="text-[11px] font-mono-tabular text-slate-500">
-                          {Math.max(1, Math.ceil(chunk.content.length / 1024))} KB
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={saving}
-                        aria-label={`Remove excerpt ${chunk.label}`}
-                        onClick={() => void handleDeleteChunk(selectedBook.id, chunk.id)}
-                        className="text-red-700 hover:text-red-900 shrink-0 cursor-pointer disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+                Or paste reading passage text
+              </label>
+              <span className="text-[11px] font-mono-tabular text-slate-500">
+                {Math.ceil(new Blob([content]).size / 1024)} KB / 500 KB max
+              </span>
             </div>
-          </>
-        ) : (
-          <p className="text-sm text-slate-500">No reference books registered.</p>
+            <textarea
+              id="reference-excerpt-text"
+              rows={6}
+              required
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder="Paste your authorized Use of English reading passage here, or upload a DOCX file above..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs resize-y"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={!selectedBook || saving || extractingFile}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              {saving ? 'Saving Excerpt...' : 'Save Reference Excerpt'}
+            </button>
+            {!selectedBook && (
+              <span className="text-xs text-slate-500">
+                Save a Use of English book on the left to attach this excerpt.
+              </span>
+            )}
+          </div>
+        </form>
+
+        {selectedBook && (
+          <div className="border-t border-slate-200 pt-4 space-y-2.5">
+            <h5 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+              Uploaded Excerpts ({selectedBook.chunks.length})
+            </h5>
+            {selectedBook.chunks.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No excerpts saved for this book yet. Upload a document or paste text above.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-[260px] overflow-y-auto">
+                {selectedBook.chunks.map((chunk) => (
+                  <div
+                    key={chunk.id}
+                    className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-bold text-slate-900">
+                        {chunk.label}
+                        {chunk.chapter ? ` · ${chunk.chapter}` : ''}
+                        {chunk.pageRange ? ` · pp. ${chunk.pageRange}` : ''}
+                      </p>
+                      <p className="text-xs text-slate-600 line-clamp-2">{chunk.content}</p>
+                      <p className="text-[11px] font-mono-tabular text-slate-500">
+                        {Math.max(1, Math.ceil(chunk.content.length / 1024))} KB
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      aria-label={`Remove excerpt ${chunk.label}`}
+                      onClick={() => void handleDeleteChunk(selectedBook.id, chunk.id)}
+                      className="text-red-700 hover:text-red-900 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -1000,7 +1099,7 @@ export const AiQuestionGeneratorPanel: React.FC<AiQuestionGeneratorPanelProps> =
   useEffect(() => {
     void adminFetchReferenceBooksData(idToken)
       .then((fetched) => {
-        if (fetched.length > 0) setBooks(fetched);
+        setBooks(fetched);
       })
       .catch(() => undefined);
   }, [idToken]);
@@ -1046,7 +1145,7 @@ export const AiQuestionGeneratorPanel: React.FC<AiQuestionGeneratorPanelProps> =
         topicId,
         subtopic: subtopic.trim() || undefined,
         difficulty,
-        count: Math.max(1, Math.min(10, Number(count))),
+        count: Math.max(1, Math.min(100, Math.round(Number(count) || 1))),
         questionStyle,
         referenceBookId: referenceBookId || undefined,
         referenceChunkId: referenceChunkId || undefined,
@@ -1141,12 +1240,12 @@ export const AiQuestionGeneratorPanel: React.FC<AiQuestionGeneratorPanelProps> =
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Count (1–10 Drafts)
+              Count (1–100 Drafts)
             </label>
             <input
               type="number"
               min={1}
-              max={10}
+              max={100}
               value={count}
               onChange={(e) => setCount(Number(e.target.value))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono-tabular"
@@ -1248,7 +1347,11 @@ export const AiQuestionGeneratorPanel: React.FC<AiQuestionGeneratorPanelProps> =
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50 cursor-pointer"
         >
           <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-          {generating ? 'Generating Draft Questions...' : 'Generate Draft Questions'}
+          {generating
+            ? count > 10
+              ? `Generating ${Math.min(100, Math.round(count))} Drafts in Batches...`
+              : 'Generating Draft Questions...'
+            : 'Generate Draft Questions'}
         </button>
       </form>
 

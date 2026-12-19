@@ -5,7 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { extractText } from 'unpdf';
+import mammoth from 'mammoth';
 import { createServer as createViteServer } from 'vite';
 import { createRateLimiter } from './server/rateLimiter.ts';
 import {
@@ -18,6 +18,7 @@ import {
   BOOTSTRAPPED_OWNER_EMAIL,
   bulkDeleteQuestionsFromStore,
   bulkUpdateQuestionStatusInStore,
+  clearPracticeDataInStore,
   createGuestSessionRecord,
   createReferenceBookInStore,
   deleteDirectMessageFromStore,
@@ -181,7 +182,7 @@ async function startServer() {
   app.set('trust proxy', 1);
   const jsonParser2mb = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/admin/reference-books/extract-pdf') {
+    if (req.path === '/api/admin/reference-books/extract-docx') {
       return next();
     }
     return jsonParser2mb(req, res, next);
@@ -1205,31 +1206,53 @@ async function startServer() {
     res.json(result);
   });
 
-  const MAX_PDF_BYTES = 40 * 1024 * 1024;
+  const MAX_DOCX_BYTES = 50 * 1024 * 1024;
   const MAX_CHUNK_TEXT_BYTES = 500 * 1024;
 
   app.post(
-    '/api/admin/reference-books/extract-pdf',
+    '/api/admin/reference-books/extract-docx',
     requireAdmin,
-    express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '42mb' }),
+    express.raw({
+      type: [
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/msword',
+        'application/octet-stream',
+      ],
+      limit: '52mb',
+    }),
     async (req, res) => {
       const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       if (buffer.length < 8) {
-        res.status(400).json({ error: 'Uploaded PDF file is empty or corrupted.' });
+        res.status(400).json({ error: 'Uploaded Word document is empty or corrupted.' });
         return;
       }
-      if (buffer.length > MAX_PDF_BYTES) {
-        res.status(413).json({ error: 'PDF file exceeds the 40 MB maximum upload size.' });
+      if (buffer.length > MAX_DOCX_BYTES) {
+        res.status(413).json({ error: 'DOCX file exceeds the 50 MB maximum upload size.' });
         return;
       }
-      if (buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
-        res.status(400).json({ error: 'Uploaded file is not a valid PDF document.' });
+
+      // Detect legacy binary .doc (OLE Compound File header)
+      const isLegacyDoc =
+        buffer[0] === 0xd0 && buffer[1] === 0xcf && buffer[2] === 0x11 && buffer[3] === 0xe0;
+      if (isLegacyDoc) {
+        res.status(400).json({
+          error:
+            'Legacy binary DOC files cannot be extracted directly. Please re-save as DOCX, or paste the text directly.',
+        });
+        return;
+      }
+
+      // Verify ZIP/OOXML magic bytes (PK\x03\x04)
+      const isZip =
+        buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
+      if (!isZip) {
+        res.status(400).json({ error: 'Only valid DOCX Word documents are supported.' });
         return;
       }
 
       try {
-        const result = await extractText(new Uint8Array(buffer), { mergePages: true });
-        const cleaned = String(result.text || '')
+        const result = await mammoth.extractRawText({ buffer });
+        const cleaned = String(result.value || '')
           .replace(/\r\n/g, '\n')
           .replace(/[ \t]+\n/g, '\n')
           .replace(/\n{3,}/g, '\n\n')
@@ -1238,7 +1261,7 @@ async function startServer() {
         if (cleaned.length < 10) {
           res.status(400).json({
             error:
-              'No selectable text was found in this PDF. Scanned image-only PDFs cannot be extracted automatically—please upload a text-based PDF or paste text directly.',
+              'No readable text was found in this Word document. Please upload a text-based DOCX file or paste the text directly.',
           });
           return;
         }
@@ -1256,13 +1279,12 @@ async function startServer() {
 
         res.json({
           text: finalText,
-          totalPages: result.totalPages || 1,
           truncated,
         });
       } catch (err) {
-        console.error('PDF extraction failed:', err instanceof Error ? err.message : String(err));
+        console.error('DOCX extraction failed:', err instanceof Error ? err.message : String(err));
         res.status(400).json({
-          error: 'Unable to read text from this PDF. It may be password-protected or corrupted.',
+          error: 'Unable to read text from this Word document. It may be corrupted or password-protected.',
         });
       }
     },
@@ -1363,7 +1385,7 @@ async function startServer() {
 
     const safeDifficulty: QuestionDifficulty =
       difficulty === 'easy' || difficulty === 'hard' ? difficulty : 'medium';
-    const safeCount = Math.min(Math.max(Number(count) || 3, 1), 10);
+    const safeCount = Math.min(Math.max(Math.round(Number(count) || 3), 1), 100);
 
     try {
       const drafts = await generateDraftQuestionsWithGemini({
@@ -1405,6 +1427,15 @@ async function startServer() {
       const msg = err instanceof Error ? err.message : 'Unexpected AI generation error.';
       res.status(502).json({ error: msg });
     }
+  });
+
+  app.post('/api/admin/practice-data/clear', requireAdmin, (req, res) => {
+    if (req.adminUser!.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only a Super Admin can clear Dashboard and Practice Report data.' });
+      return;
+    }
+    const cleared = clearPracticeDataInStore();
+    res.json({ cleared: true, ...cleared });
   });
 
   app.post('/api/admin/questions/restore-demo', requireAdmin, (req, res) => {

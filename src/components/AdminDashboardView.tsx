@@ -45,6 +45,7 @@ import {
   adminAddSubjectData,
   adminBulkDeleteQuestionsData,
   adminBulkUpdateQuestionStatusData,
+  adminClearPracticeData,
   adminDeleteMessageData,
   adminDeleteQuestionData,
   adminDeleteTopicData,
@@ -154,6 +155,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [selectedQuestionIds, setSelectedQuestionIds] = useState<Set<string>>(new Set());
   const [confirmDeleteMode, setConfirmDeleteMode] = useState<'selected' | 'all' | null>(null);
   const [confirmBulkStatusMode, setConfirmBulkStatusMode] = useState<'publish_all' | 'draft_all' | null>(null);
+  const [confirmClearPractice, setConfirmClearPractice] = useState(false);
+  const [clearingPractice, setClearingPractice] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [showAllQuestions, setShowAllQuestions] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
@@ -525,6 +528,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       onCatalogUpdated();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Delete failed.');
+    }
+  };
+
+  const handleClearPracticeData = async () => {
+    if (!idToken || !isSuperAdmin) return;
+    setClearingPractice(true);
+    try {
+      await adminClearPracticeData(idToken);
+      setReports([]);
+      setConfirmClearPractice(false);
+      await loadAdminOverview(idToken, true);
+      showToast('ok', 'Cleared all Dashboard and Practice Report data.');
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Could not clear practice data.');
+    } finally {
+      setClearingPractice(false);
     }
   };
 
@@ -1072,13 +1091,47 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               <h2 className="text-base font-bold text-slate-900">
                 Recent Examination Activity ({dashboardExamActivity.length})
               </h2>
-              <button
-                type="button"
-                onClick={() => setActiveTab('reports')}
-                className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
-              >
-                Open Full Practice Reports
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                {isSuperAdmin && (dashboardExamActivity.length > 0 || data.stats.totalAttempts > 0 || data.stats.totalGuestStudents > 0) && (
+                  confirmClearPractice ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={clearingPractice}
+                        onClick={() => void handleClearPracticeData()}
+                        className="inline-flex items-center gap-1 rounded bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        {clearingPractice ? 'Clearing...' : 'Confirm Clear'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={clearingPractice}
+                        onClick={() => setConfirmClearPractice(false)}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearPractice(true)}
+                      className="inline-flex items-center gap-1 rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                      Clear Data
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('reports')}
+                  className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+                >
+                  Open Full Practice Reports
+                </button>
+              </div>
             </div>
             {dashboardExamActivity.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
@@ -1580,6 +1633,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               idToken={idToken}
               subjects={data.subjects}
               questions={data.questions}
+              onDeleted={async () => {
+                showToast('ok', 'Duplicate question deleted.');
+                await loadAdminOverview(idToken, true);
+                onCatalogUpdated();
+              }}
               onError={(msg) => showToast('err', msg)}
             />
           )}
@@ -2505,7 +2563,39 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               </button>
             </form>
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              {isSuperAdmin && (
+                confirmClearPractice ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={clearingPractice}
+                      onClick={() => void handleClearPracticeData()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      {clearingPractice ? 'Clearing...' : 'Confirm Clear All'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearingPractice}
+                      onClick={() => setConfirmClearPractice(false)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearPractice(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    Clear All Data
+                  </button>
+                )
+              )}
               <button
                 type="button"
                 onClick={handleExportResultsCsv}

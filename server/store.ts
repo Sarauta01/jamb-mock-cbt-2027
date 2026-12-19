@@ -1388,8 +1388,12 @@ export function createReferenceBookInStore(params: {
   const title = String(params.title || '').trim().slice(0, 180);
   const author = String(params.author || '').trim().slice(0, 120);
   if (!title || !author) return { error: 'Book title and author are required.' };
-  const subject = dbState.subjects.find((s) => s.id === params.subjectId);
-  if (!subject) return { error: 'Selected subject does not exist.' };
+  // Reading-comprehension reference books are locked strictly to Use of English (eng)
+  const subject = dbState.subjects.find((s) => s.id === 'eng') ?? {
+    id: 'eng',
+    code: 'ENG',
+    name: 'Use of English',
+  };
   const nowIso = new Date().toISOString();
   const baseId = sanitizeSlugId(title, 'book');
   let id = baseId;
@@ -1640,3 +1644,24 @@ export function deleteDirectMessageFromStore(messageId: string): boolean {
   return true;
 }
 
+export function clearPracticeDataInStore(): {
+  clearedGuests: number;
+  clearedAttempts: number;
+  clearedResults: number;
+  clearedAuditLogs: number;
+} {
+  const clearedGuests = Object.keys(dbState.guestsByTokenHash).length;
+  const clearedAttempts = Object.keys(dbState.attempts).length;
+  const clearedResults = Object.keys(dbState.results).length;
+  const clearedAuditLogs = dbState.auditLogs.length;
+
+  dbState.guestsByTokenHash = {};
+  dbState.attempts = {};
+  dbState.results = {};
+  dbState.questionExposureByGuest = {};
+  dbState.questionStatsById = {};
+  dbState.auditLogs = [];
+  persistState();
+
+  return { clearedGuests, clearedAttempts, clearedResults, clearedAuditLogs };
+}
