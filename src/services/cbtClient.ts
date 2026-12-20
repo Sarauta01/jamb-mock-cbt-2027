@@ -95,7 +95,8 @@ import type {
 } from '../types/cbt.ts';
 import { formatProfessionalTitleCase, normalizeLookupKey } from '../utils/textFormat.ts';
 
-export const BOOTSTRAPPED_OWNER_EMAIL = 'tahirsanialhassan3@gmail.com';
+export const BOOTSTRAPPED_OWNER_EMAIL = 'isyakuibrahim2232@gmail.com';
+export const BOOTSTRAPPED_OWNER_DISPLAY_NAME = 'ISYAKU IBRAHIM TOFA';
 const STATIC_ATTEMPTS_KEY = 'naijaprep_static_attempts_v1';
 const STATIC_GUESTS_KEY = 'naijaprep_static_guests_v1';
 const GUEST_HISTORY_KEY = 'naijaprep_guest_history_v1';
@@ -1082,7 +1083,7 @@ async function verifyStaticAdmin(): Promise<{
 }> {
   const user = auth.currentUser;
   if (!user || !user.email) {
-    throw new Error('Please sign in with your Google administrator account.');
+    throw new Error('Please sign in with your registered administrator account.');
   }
   const email = user.email.toLowerCase();
   if (email === BOOTSTRAPPED_OWNER_EMAIL) {
@@ -1090,7 +1091,7 @@ async function verifyStaticAdmin(): Promise<{
       uid: user.uid,
       email,
       role: 'super_admin',
-      displayName: user.displayName || 'Platform Owner',
+      displayName: BOOTSTRAPPED_OWNER_DISPLAY_NAME,
     };
   }
 
@@ -1107,7 +1108,7 @@ async function verifyStaticAdmin(): Promise<{
       };
     }
   }
-  throw new Error('Your Google account is not authorized as an administrator.');
+  throw new Error('This account is not authorized as an administrator.');
 }
 
 async function adminFetchServer(token: string, url: string, options: RequestInit = {}) {
@@ -1376,7 +1377,7 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
 
   const ownerAdmin: AdministratorRecord = {
     email: BOOTSTRAPPED_OWNER_EMAIL,
-    displayName: 'Platform Owner',
+    displayName: BOOTSTRAPPED_OWNER_DISPLAY_NAME,
     role: 'super_admin',
     isActive: true,
   };
@@ -1385,7 +1386,11 @@ async function loadStaticAdminOverviewFromFirestore(admin: {
     : [];
   const adminMap = new Map<string, AdministratorRecord>();
   adminMap.set(ownerAdmin.email, ownerAdmin);
-  for (const a of fsAdmins) adminMap.set(a.email.toLowerCase(), a);
+  for (const a of fsAdmins) {
+    const lower = a.email.toLowerCase();
+    if (lower === 'tahirsanialhassan3@gmail.com') continue;
+    adminMap.set(lower, a);
+  }
 
   const auditLogs: AuditLogEntry[] = logSnap
     ? logSnap.docs
@@ -3127,6 +3132,28 @@ export async function adminClearPracticeData(token: string): Promise<{
     for (const name of collections) {
       firestoreDeleted += await deleteAllDocsInCollection(name).catch(() => 0);
     }
+  }
+
+  return { serverCleared, firestoreDeleted };
+}
+
+export async function adminClearAuditLogsData(token: string): Promise<{
+  serverCleared: boolean;
+  firestoreDeleted: number;
+}> {
+  let serverCleared = false;
+  if (await isBackendAvailable(true)) {
+    await adminFetchServer(token, '/api/admin/audit-logs/clear', {
+      method: 'POST',
+    });
+    serverCleared = true;
+  } else {
+    await verifyStaticAdmin();
+  }
+
+  let firestoreDeleted = 0;
+  if (auth.currentUser) {
+    firestoreDeleted += await deleteAllDocsInCollection('audit_logs').catch(() => 0);
   }
 
   return { serverCleared, firestoreDeleted };

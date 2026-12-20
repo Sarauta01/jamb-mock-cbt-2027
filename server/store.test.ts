@@ -154,7 +154,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
     // 1. Delete all questions cleanly
     const deletedAll = bulkDeleteQuestionsFromStore({
       deleteAll: true,
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.ok(deletedAll.deletedCount > 0);
@@ -170,7 +170,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
       csvText: firstCsv,
       isDemo: false,
       importMode: 'upsert',
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.ok(!('error' in firstImport));
@@ -192,7 +192,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
       csvText: updateCsv,
       isDemo: false,
       importMode: 'upsert',
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.ok(!('error' in secondImport));
@@ -210,7 +210,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
       csvText: replaceSubjectCsv,
       isDemo: false,
       importMode: 'replace_subjects',
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.ok(!('error' in subjectReplace));
@@ -222,7 +222,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
     // 5. Bulk delete selected ID
     const bulkSelected = bulkDeleteQuestionsFromStore({
       ids: ['q_csv_002'],
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.equal(bulkSelected.deletedCount, 1);
@@ -238,7 +238,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
       isDemo: false,
       importMode: 'replace_all',
       statusOverride: 'approved',
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.ok(!('error' in fullReplace));
@@ -249,7 +249,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
 
     // 7. Restore demo questions brings back bundled seeds without losing PHY question
     const restored = restoreDemoQuestionsInStore({
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.ok(restored.restoredCount >= 540);
@@ -260,7 +260,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
     const draftedSelected = bulkUpdateQuestionStatusInStore({
       ids: sampleIds,
       status: 'draft',
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.equal(draftedSelected.updatedCount, 2);
@@ -269,7 +269,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
     const publishedSelected = bulkUpdateQuestionStatusInStore({
       ids: sampleIds,
       status: 'published',
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.equal(publishedSelected.updatedCount, 2);
@@ -279,7 +279,7 @@ test('CSV import supports upsert in-place update, replace_subjects, and replace_
       applyToAll: true,
       subjectId: 'eng',
       status: 'draft',
-      actorEmail: 'tahirsanialhassan3@gmail.com',
+      actorEmail: 'isyakuibrahim2232@gmail.com',
       actorRole: 'super_admin',
     });
     assert.ok(draftedEngAll.updatedCount > 0);

@@ -1,12 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import {
   CheckCircle2,
   Download,
   Eye,
+  EyeOff,
   FileUp,
-  Globe,
-  Lock,
   LogOut,
   Mail,
   MailOpen,
@@ -47,6 +52,7 @@ import {
   adminAddSubjectData,
   adminBulkDeleteQuestionsData,
   adminBulkUpdateQuestionStatusData,
+  adminClearAuditLogsData,
   adminClearPracticeData,
   adminDeleteMessageData,
   adminDeleteQuestionData,
@@ -94,8 +100,11 @@ type AdminTab =
   | 'messages'
   | 'security';
 
+const ADMIN_MANUAL_LOGIN_KEY = 'naijaprep_admin_manual_login_v1';
+
 interface AdminDashboardViewProps {
   onCatalogUpdated: () => void;
+  onAuthStateChange?: (authenticated: boolean) => void;
 }
 
 function downloadTextFile(filename: string, content: string, mime = 'text/csv;charset=utf-8;') {
@@ -110,10 +119,18 @@ function downloadTextFile(filename: string, content: string, mime = 'text/csv;ch
   URL.revokeObjectURL(url);
 }
 
-export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalogUpdated }) => {
+export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
+  onCatalogUpdated,
+  onAuthStateChange,
+}) => {
   const [authReady, setAuthReady] = useState(false);
   const [idToken, setIdToken] = useState<string | null>(null);
   const [authError, setAuthError] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const explicitSignInRef = useRef(false);
   const [loadingData, setLoadingData] = useState(false);
   const [data, setData] = useState<AdminOverviewData | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -200,12 +217,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const [savingSettings, setSavingSettings] = useState(false);
   const [auditSearch, setAuditSearch] = useState('');
   const [auditCategory, setAuditCategory] = useState<AuditCategoryFilter>('all');
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
   const [messages, setMessages] = useState<DirectMessageRecord[]>([]);
   const [messageFilter, setMessageFilter] = useState<'all' | 'unread' | 'read'>('all');
 
   useEffect(() => {
+    onAuthStateChange?.(Boolean(idToken && data));
+  }, [idToken, data, onAuthStateChange]);
+
+  useEffect(() => {
+    return () => {
+      onAuthStateChange?.(false);
+    };
+  }, [onAuthStateChange]);
+
+  useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (user) {
+        let manualRequired = false;
+        try {
+          manualRequired = sessionStorage.getItem(ADMIN_MANUAL_LOGIN_KEY) === '1';
+        } catch {
+          manualRequired = false;
+        }
+        if (manualRequired && !explicitSignInRef.current) {
+          await signOut(auth).catch(() => undefined);
+          setIdToken(null);
+          setData(null);
+          setAuthReady(true);
+          return;
+        }
         const token = await user.getIdToken();
         setIdToken(token);
       } else {
@@ -269,6 +311,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       if (!silent) {
         setAuthError(err instanceof Error ? err.message : 'Unable to load administrator dashboard.');
         setData(null);
+        setIdToken(null);
+        try {
+          sessionStorage.setItem(ADMIN_MANUAL_LOGIN_KEY, '1');
+        } catch {
+          // ignore storage errors
+        }
+        await signOut(auth).catch(() => undefined);
       }
     } finally {
       if (!silent) setLoadingData(false);
@@ -307,22 +356,101 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
     }
   }, [authReady, idToken]);
 
-  const handleGoogleSignIn = async () => {
+  const handleEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
     setAuthError('');
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !passwordInput) {
+      setAuthError('Enter both your registered administrator email and password.');
+      return;
+    }
+    setSigningIn(true);
+    explicitSignInRef.current = true;
     try {
-      const provider = new GoogleAuthProvider();
-      const cred = await signInWithPopup(auth, provider);
-      const token = await cred.user.getIdToken();
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, passwordInput);
+      try {
+        sessionStorage.removeItem(ADMIN_MANUAL_LOGIN_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      const token = await cred.user.getIdToken(true);
+      setPasswordInput('');
       setIdToken(token);
     } catch (err) {
+      explicitSignInRef.current = false;
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code: unknown }).code) : '';
+      if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Email & Password sign-in is not yet enabled in Firebase Authentication. Enable it in Firebase Console (Authentication → Sign-in method → Email/Password), or use "Sign in with Google" below.',
+        );
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setAuthError('Invalid email address or password. Check your credentials and try again.');
+      } else if (code === 'auth/too-many-requests') {
+        setAuthError('Too many failed sign-in attempts. Please wait a moment and try again.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Email sign-in failed.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    setSigningIn(true);
+    explicitSignInRef.current = true;
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(auth, provider);
+      try {
+        sessionStorage.removeItem(ADMIN_MANUAL_LOGIN_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      const token = await cred.user.getIdToken(true);
+      setIdToken(token);
+    } catch (err) {
+      explicitSignInRef.current = false;
       setAuthError(err instanceof Error ? err.message : 'Sign-in was cancelled or failed.');
+    } finally {
+      setSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    explicitSignInRef.current = false;
+    try {
+      sessionStorage.setItem(ADMIN_MANUAL_LOGIN_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+    await signOut(auth).catch(() => undefined);
     setIdToken(null);
     setData(null);
+    setEmailInput('');
+    setPasswordInput('');
+    setAuthError('');
+    onAuthStateChange?.(false);
+  };
+
+  const handleClearAuditLogs = async () => {
+    if (!idToken) return;
+    setClearingLogs(true);
+    try {
+      await adminClearAuditLogsData(idToken);
+      setConfirmClearLogs(false);
+      await loadAdminOverview(idToken, true, { forceFresh: true });
+      showToast('ok', 'All security audit logs and administrative activity cleared.');
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Unable to clear audit logs.');
+    } finally {
+      setClearingLogs(false);
+    }
   };
 
   const showToast = (type: 'ok' | 'err', text: string) => {
@@ -988,43 +1116,114 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
 
   if (!idToken || !data) {
     return (
-      <main className="max-w-md mx-auto px-4 py-14">
-        <div className="bg-white border border-slate-200 rounded-xl p-8 space-y-5 text-center">
-          <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-center mx-auto">
-            <Shield className="w-6 h-6" aria-hidden="true" />
-          </div>
-          <div className="space-y-1.5">
+      <main className="max-w-md mx-auto px-4 py-12">
+        <div className="bg-white border border-slate-200 rounded-2xl p-7 sm:p-8 shadow-sm space-y-6">
+          <div className="text-center space-y-2">
+            <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-center mx-auto">
+              <Shield className="w-6 h-6" aria-hidden="true" />
+            </div>
             <h1 className="text-xl font-bold text-slate-900">Administrator Sign-In</h1>
-            <p className="text-sm text-slate-600">
-              Sign in with your verified Google administrator account to manage departments,
-              question banks, mock exam settings, and practice reports.
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Sign in with your registered administrator email &amp; password or choose your authorized Google account.
             </p>
           </div>
 
           {authError && (
-            <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-800 text-left">
+            <div
+              role="alert"
+              className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-800 text-left leading-relaxed"
+            >
               {authError}
             </div>
           )}
 
-          <div className="space-y-3 pt-2">
-            <button
-              type="button"
-              onClick={() => void handleGoogleSignIn()}
-              className="w-full rounded-lg bg-emerald-800 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-900 transition-colors cursor-pointer"
-            >
-              Sign in with Google
-            </button>
-            {idToken && (
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          <form onSubmit={(e) => void handleEmailSignIn(e)} className="space-y-3.5">
+            <div>
+              <label
+                htmlFor="admin-login-email"
+                className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                Sign out current account
-              </button>
-            )}
+                Administrator Email
+              </label>
+              <input
+                id="admin-login-email"
+                type="email"
+                required
+                autoComplete="username"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="Enter registered email"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-login-password"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="admin-login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Enter password"
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 py-2.5 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/15"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Preview password'}
+                  aria-pressed={showPassword}
+                  title={showPassword ? 'Hide password' : 'Preview password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-700/30 transition-colors cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Use the eye icon to preview your password before signing in.
+              </p>
+            </div>
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              className="w-full rounded-lg bg-emerald-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900 disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {signingIn ? 'Signing in...' : 'Sign in with Email'}
+            </button>
+          </form>
+
+          <div className="relative flex items-center justify-center">
+            <div className="w-full border-t border-slate-200" />
+            <span className="bg-white px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">
+              Or continue with
+            </span>
+            <div className="w-full border-t border-slate-200" />
           </div>
+
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={() => void handleGoogleSignIn()}
+            className="w-full rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            Sign in with Google Account
+          </button>
+
+          <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+            For security, signing out blocks automatic re-login until you choose your account or enter your credentials again.
+          </p>
         </div>
       </main>
     );
@@ -1038,107 +1237,128 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
   const auditCategoryCounts = countAuditByCategory(data.auditLogs);
   const filteredAuditLogs = filterAuditLogs(data.auditLogs, auditSearch, auditCategory);
 
+  const adminTabs = [
+    { id: 'overview', label: 'Dashboard' },
+    { id: 'owner', label: 'Owner & Control' },
+    { id: 'departments', label: 'Departments & Comb.' },
+    { id: 'subjects', label: 'Subjects' },
+    { id: 'questions', label: 'Question Bank' },
+    { id: 'examination', label: 'Exam Settings' },
+    { id: 'reports', label: 'Practice Reports' },
+    {
+      id: 'messages',
+      label: unreadMessagesCount > 0 ? `Messages (${unreadMessagesCount})` : 'Messages',
+    },
+    { id: 'security', label: 'Security & Logs' },
+  ] as const;
+
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      {/* Top Admin Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4 no-print">
-        <div>
-          <p className="text-xs font-semibold text-emerald-800">
-            ADMINISTRATOR CONSOLE · {isSuperAdmin ? 'SUPER ADMINISTRATOR' : 'CONTENT MANAGER'}
-          </p>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-            {data.admin.displayName} ({data.admin.email})
-          </h1>
-        </div>
+    <div className="min-h-screen flex flex-col bg-slate-50">
+      {/* Cohesive Full-Width Executive Admin Header */}
+      <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-emerald-900/60 shadow-sm no-print">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+          <div className="py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-emerald-700/90 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                <Shield className="w-5 h-5 text-white" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm sm:text-base font-bold tracking-tight truncate">
+                    {platformNameSetting || 'NaijaPrep UTME 2027 CBT'}
+                  </span>
+                  <span className="rounded border border-emerald-400/40 bg-emerald-800/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-100 shrink-0">
+                    {isSuperAdmin ? 'Super Admin' : 'Content Mgr'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 truncate">
+                  {data.admin.displayName} · {data.admin.email}
+                </p>
+              </div>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {lastRefreshedAt && (
-            <span className="text-xs text-slate-500 font-mono-tabular">
-              Synced {lastRefreshedAt}
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={refreshingData}
-            onClick={() => void handleRefreshData()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+            <div className="flex items-center gap-2 shrink-0">
+              {lastRefreshedAt && (
+                <span className="hidden sm:inline text-[11px] text-slate-400 font-mono-tabular pr-1">
+                  Synced {lastRefreshedAt}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={refreshingData}
+                onClick={() => void handleRefreshData()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {refreshingData ? 'Refreshing...' : 'Refresh Data'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/40 bg-red-600/20 px-3.5 py-1.5 text-xs font-semibold text-red-100 hover:bg-red-600 hover:text-white hover:border-red-600 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                Sign Out
+              </button>
+            </div>
+          </div>
+
+          <nav
+            aria-label="Administrator navigation"
+            role="tablist"
+            className="flex items-center gap-1 overflow-x-auto border-t border-slate-800 pt-1"
           >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            {refreshingData ? 'Refreshing...' : 'Refresh Data'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSignOut()}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-            Sign Out
-          </button>
+            {adminTabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    if (
+                      idToken &&
+                      (tab.id === 'overview' ||
+                        tab.id === 'owner' ||
+                        tab.id === 'reports' ||
+                        tab.id === 'messages' ||
+                        tab.id === 'security')
+                    ) {
+                      void loadAdminOverview(idToken, true, { forceFresh: true });
+                    }
+                  }}
+                  className={`px-3.5 py-2.5 text-xs sm:text-[13px] font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                    active
+                      ? 'border-emerald-400 text-white'
+                      : 'border-transparent text-slate-300 hover:text-white hover:border-slate-600'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
         </div>
-      </div>
+      </header>
 
-      {feedback && (
-        <div
-          role="status"
-          className={`rounded-lg border px-4 py-3 text-sm font-medium ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-900'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
-
-      {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-print" role="tablist">
-        {(
-          [
-            { id: 'overview', label: 'Dashboard' },
-            { id: 'owner', label: 'Owner & Control' },
-            { id: 'departments', label: 'Departments & Comb.' },
-            { id: 'subjects', label: 'Subjects' },
-            { id: 'questions', label: 'Question Bank' },
-            { id: 'examination', label: 'Exam Settings' },
-            { id: 'reports', label: 'Practice Reports' },
-            {
-              id: 'messages',
-              label: unreadMessagesCount > 0 ? `Messages (${unreadMessagesCount})` : 'Messages',
-            },
-            { id: 'security', label: 'Security & Logs' },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            onClick={() => {
-              setActiveTab(tab.id);
-              if (
-                idToken &&
-                (tab.id === 'overview' ||
-                  tab.id === 'owner' ||
-                  tab.id === 'reports' ||
-                  tab.id === 'messages' ||
-                  tab.id === 'security')
-              ) {
-                void loadAdminOverview(idToken, true, { forceFresh: true });
-              }
-            }}
-            className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-              activeTab === tab.id
-                ? 'bg-emerald-800 text-white'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6 flex-1">
+        {feedback && (
+          <div
+            role="status"
+            className={`rounded-lg border px-4 py-3 text-sm font-medium ${
+              feedback.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-900'
             }`}
           >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+            {feedback.text}
+          </div>
+        )}
 
       {/* TAB: OWNER & SYSTEM CONTROL */}
       {activeTab === 'owner' && (
@@ -1187,69 +1407,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       {/* TAB A: OVERVIEW */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
-          {isSuperAdmin && (
-            <section
-              className={`rounded-xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                siteLiveSetting
-                  ? 'bg-emerald-50/60 border-emerald-200'
-                  : 'bg-amber-50 border-amber-300'
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <div
-                  className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-                    siteLiveSetting
-                      ? 'bg-emerald-800 text-white'
-                      : 'bg-amber-700 text-white'
-                  }`}
-                >
-                  {siteLiveSetting ? (
-                    <Globe className="w-5 h-5" aria-hidden="true" />
-                  ) : (
-                    <Lock className="w-5 h-5" aria-hidden="true" />
-                  )}
-                </div>
-                <div className="space-y-0.5">
-                  <h2 className="text-sm font-bold text-slate-900">
-                    {siteLiveSetting
-                      ? 'Live Public Access: Published & Open'
-                      : 'Live Public Access: Paused (Maintenance Mode)'}
-                  </h2>
-                  <p className="text-xs text-slate-700 max-w-2xl">
-                    {siteLiveSetting
-                      ? 'Students can visit the portal and start mock examinations. Pause access anytime for maintenance without locking out the Admin Portal.'
-                      : 'New student sessions and exams are blocked on both the website and server. Administrators can still sign in using the Administrator Portal link or #admin.'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('examination')}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-                >
-                  Edit Notice
-                </button>
-                <button
-                  type="button"
-                  disabled={togglingSiteLive}
-                  onClick={() => void handleToggleSiteLive(!siteLiveSetting)}
-                  className={`rounded-lg px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 whitespace-nowrap ${
-                    siteLiveSetting
-                      ? 'bg-amber-700 hover:bg-amber-800'
-                      : 'bg-emerald-800 hover:bg-emerald-900'
-                  }`}
-                >
-                  {togglingSiteLive
-                    ? 'Updating...'
-                    : siteLiveSetting
-                    ? 'Pause Public Access'
-                    : 'Publish Live'}
-                </button>
-              </div>
-            </section>
-          )}
-
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5">
               <p className="text-xs text-slate-500">Total Examination Attempts</p>
@@ -1884,7 +2041,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
               questions={data.questions}
               onDeleted={async () => {
                 showToast('ok', 'Duplicate question deleted.');
-                await loadAdminOverview(idToken, true);
+                await loadAdminOverview(idToken, true, { forceFresh: true });
+                onCatalogUpdated();
+              }}
+              onBulkDeleted={async (count) => {
+                showToast('ok', `Deleted ${count} duplicate question${count === 1 ? '' : 's'}.`);
+                await loadAdminOverview(idToken, true, { forceFresh: true });
                 onCatalogUpdated();
               }}
               onError={(msg) => showToast('err', msg)}
@@ -2715,96 +2877,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
       {/* TAB E: EXAMINATION SETTINGS */}
       {activeTab === 'examination' && (
         <div className="space-y-6 max-w-2xl">
-          {isSuperAdmin && (
-            <section
-              className={`rounded-xl border p-6 space-y-4 ${
-                siteLiveSetting
-                  ? 'bg-white border-slate-200'
-                  : 'bg-amber-50/70 border-amber-300'
-              }`}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="space-y-1">
-                  <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                    {siteLiveSetting ? (
-                      <Globe className="w-5 h-5 text-emerald-800" aria-hidden="true" />
-                    ) : (
-                      <Lock className="w-5 h-5 text-amber-800" aria-hidden="true" />
-                    )}
-                    Live Website Access Control
-                  </h2>
-                  <p className="text-xs text-slate-600">
-                    Stop or republish public access to the application link immediately. Admin Portal stays accessible at all times via the button on the maintenance screen or adding <span className="font-mono-tabular font-semibold">#admin</span> to the URL.
-                  </p>
-                </div>
-                <span
-                  className={`rounded-md px-2.5 py-1 text-xs font-semibold border ${
-                    siteLiveSetting
-                      ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                      : 'bg-amber-100 text-amber-950 border-amber-300'
-                  }`}
-                >
-                  {siteLiveSetting ? 'Status: LIVE' : 'Status: PAUSED'}
-                </span>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <label
-                    htmlFor="setting-maintenance-message"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Maintenance Message Shown to Visitors When Paused
-                  </label>
-                  <span className="text-[11px] text-slate-500 font-mono-tabular">
-                    {maintenanceMessageSetting.length}/400
-                  </span>
-                </div>
-                <textarea
-                  id="setting-maintenance-message"
-                  rows={3}
-                  maxLength={400}
-                  value={maintenanceMessageSetting}
-                  onChange={(e) => setMaintenanceMessageSetting(e.target.value)}
-                  placeholder="e.g., We are updating our UTME 2027 question bank. Public practice will resume shortly."
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm resize-y"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={togglingSiteLive}
-                  onClick={() => void handleToggleSiteLive(!siteLiveSetting)}
-                  className={`inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white cursor-pointer disabled:opacity-50 ${
-                    siteLiveSetting
-                      ? 'bg-amber-700 hover:bg-amber-800'
-                      : 'bg-emerald-800 hover:bg-emerald-900'
-                  }`}
-                >
-                  {siteLiveSetting ? (
-                    <Lock className="w-4 h-4" aria-hidden="true" />
-                  ) : (
-                    <Globe className="w-4 h-4" aria-hidden="true" />
-                  )}
-                  {togglingSiteLive
-                    ? 'Updating...'
-                    : siteLiveSetting
-                    ? 'Pause Public Access'
-                    : 'Publish Site Live'}
-                </button>
-                <button
-                  type="button"
-                  disabled={togglingSiteLive}
-                  onClick={() => void handleSaveMaintenanceMessage()}
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-                >
-                  Save Notice Only
-                </button>
-              </div>
-            </section>
-          )}
-
           <form
             onSubmit={handleSaveExamConfig}
             className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
@@ -3094,18 +3166,52 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
                     Showing {filteredAuditLogs.length} of {data.auditLogs.length} recorded event{data.auditLogs.length === 1 ? '' : 's'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={refreshingData}
-                  onClick={() => void handleRefreshData()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
-                  Refresh Logs
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isSuperAdmin && data.auditLogs.length > 0 && (
+                    confirmClearLogs ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={clearingLogs}
+                          onClick={() => void handleClearAuditLogs()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-60 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          {clearingLogs ? 'Clearing...' : 'Confirm Clear All'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={clearingLogs}
+                          onClick={() => setConfirmClearLogs(false)}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearLogs(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Clear All Logs
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    disabled={refreshingData}
+                    onClick={() => void handleRefreshData()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    Refresh Logs
+                  </button>
+                </div>
               </div>
 
               <div className="relative">
@@ -3320,6 +3426,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onCatalo
           )}
         </div>
       )}
-    </main>
+      </main>
+    </div>
   );
 };

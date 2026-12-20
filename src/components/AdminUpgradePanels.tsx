@@ -20,6 +20,7 @@ import type {
 } from '../types/cbt.ts';
 import {
   adminAddReferenceChunkData,
+  adminBulkDeleteQuestionsData,
   adminCreateReferenceBookData,
   adminCreateTopicData,
   adminDeleteQuestionData,
@@ -385,6 +386,7 @@ interface DuplicateReviewPanelProps {
   subjects: Subject[];
   questions: QuestionFull[];
   onDeleted?: (deletedId: string) => Promise<void>;
+  onBulkDeleted?: (deletedCount: number) => Promise<void>;
   onError: (message: string) => void;
 }
 
@@ -393,6 +395,7 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
   subjects,
   questions,
   onDeleted,
+  onBulkDeleted,
   onError,
 }) => {
   const [filterSubject, setFilterSubject] = useState('all');
@@ -400,6 +403,9 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [selectedDupIds, setSelectedDupIds] = useState<Set<string>>(new Set());
+  const [confirmBulkMode, setConfirmBulkMode] = useState<'selected' | 'all' | null>(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const qById = useMemo(() => {
     const map = new Map<string, QuestionFull>();
@@ -407,11 +413,35 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
     return map;
   }, [questions]);
 
+  const allDuplicateIds = useMemo(() => {
+    const keepIds = new Set<string>();
+    const dupIds = new Set<string>();
+    for (const p of pairs) {
+      keepIds.add(p.questionAId);
+    }
+    for (const p of pairs) {
+      if (!keepIds.has(p.questionBId) || p.questionBId !== p.questionAId) {
+        dupIds.add(p.questionBId);
+      }
+    }
+    // Avoid accidentally deleting a question that is exclusively acting as A in another pair when duplicates exist
+    const safeDupIds = Array.from(dupIds).filter((id) => !keepIds.has(id));
+    return safeDupIds.length > 0 ? safeDupIds : Array.from(dupIds);
+  }, [pairs]);
+
+  const selectedCount = useMemo(
+    () => allDuplicateIds.filter((id) => selectedDupIds.has(id)).length,
+    [allDuplicateIds, selectedDupIds],
+  );
+  const allSelected = allDuplicateIds.length > 0 && selectedCount === allDuplicateIds.length;
+
   const loadPairs = async (subjectId: string) => {
     setLoading(true);
     try {
       const res = await adminFetchDuplicateQuestionsData(idToken, subjectId);
       setPairs(res.pairs || []);
+      setSelectedDupIds(new Set());
+      setConfirmBulkMode(null);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to scan for duplicate questions.');
     } finally {
@@ -423,6 +453,26 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
     void loadPairs(filterSubject);
   }, [idToken, filterSubject]);
 
+  const handleToggleSelectDup = (dupId: string) => {
+    setSelectedDupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(dupId)) {
+        next.delete(dupId);
+      } else {
+        next.add(dupId);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedDupIds(new Set());
+    } else {
+      setSelectedDupIds(new Set(allDuplicateIds));
+    }
+  };
+
   const handleDeleteDuplicate = async (questionId: string) => {
     setDeletingId(questionId);
     try {
@@ -430,6 +480,12 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
       setPairs((prev) =>
         prev.filter((p) => p.questionAId !== questionId && p.questionBId !== questionId),
       );
+      setSelectedDupIds((prev) => {
+        if (!prev.has(questionId)) return prev;
+        const next = new Set(prev);
+        next.delete(questionId);
+        return next;
+      });
       setConfirmDeleteId(null);
       if (onDeleted) {
         await onDeleted(questionId);
@@ -438,6 +494,33 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
       onError(err instanceof Error ? err.message : 'Unable to delete duplicate question.');
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleBulkDeleteDuplicates = async (mode: 'selected' | 'all') => {
+    const targetIds =
+      mode === 'all'
+        ? allDuplicateIds
+        : allDuplicateIds.filter((id) => selectedDupIds.has(id));
+    if (targetIds.length === 0) return;
+    setBulkDeleting(true);
+    try {
+      await adminBulkDeleteQuestionsData(idToken, { ids: targetIds });
+      const targetSet = new Set(targetIds);
+      setPairs((prev) =>
+        prev.filter((p) => !targetSet.has(p.questionAId) && !targetSet.has(p.questionBId)),
+      );
+      setSelectedDupIds(new Set());
+      setConfirmBulkMode(null);
+      if (onBulkDeleted) {
+        await onBulkDeleted(targetIds.length);
+      } else if (onDeleted) {
+        await onDeleted(targetIds[0]);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to delete selected duplicate questions.');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -520,6 +603,69 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
         </div>
       </div>
 
+      {pairs.length > 0 && !loading && (
+        <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              onChange={handleToggleSelectAll}
+              className="rounded border-slate-300"
+            />
+            Select All Duplicates ({selectedCount}/{allDuplicateIds.length})
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {confirmBulkMode ? (
+              <>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => void handleBulkDeleteDuplicates(confirmBulkMode)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  {bulkDeleting
+                    ? 'Deleting...'
+                    : confirmBulkMode === 'all'
+                      ? `Confirm Delete All (${allDuplicateIds.length})`
+                      : `Confirm Delete Selected (${selectedCount})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => setConfirmBulkMode(null)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={selectedCount === 0 || bulkDeleting || deletingId !== null}
+                  onClick={() => setConfirmBulkMode('selected')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-40 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Delete Selected ({selectedCount})
+                </button>
+                <button
+                  type="button"
+                  disabled={allDuplicateIds.length === 0 || bulkDeleting || deletingId !== null}
+                  onClick={() => setConfirmBulkMode('all')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Delete All Duplicates ({allDuplicateIds.length})
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {loading ? (
         <div className="p-8 text-center text-sm text-slate-500">Scanning question bank...</div>
       ) : pairs.length === 0 ? (
@@ -531,31 +677,47 @@ export const DuplicateReviewPanel: React.FC<DuplicateReviewPanelProps> = ({
           {pairs.map((pair, idx) => {
             const qA = qById.get(pair.questionAId);
             const qB = qById.get(pair.questionBId);
+            const isDupSelected = selectedDupIds.has(pair.questionBId);
+            const canSelectDup = allDuplicateIds.includes(pair.questionBId);
             return (
-              <div key={`${pair.questionAId}-${pair.questionBId}-${idx}`} className="p-4 space-y-3">
+              <div
+                key={`${pair.questionAId}-${pair.questionBId}-${idx}`}
+                className={`p-4 space-y-3 ${isDupSelected ? 'bg-red-50/40' : ''}`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-amber-900">
-                    {pair.reason.replace(/_/g, ' ').toUpperCase()} · Similarity{' '}
-                    <span className="font-mono-tabular">{Math.round(pair.similarity * 100)}%</span>
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    {canSelectDup && (
+                      <input
+                        type="checkbox"
+                        checked={isDupSelected}
+                        onChange={() => handleToggleSelectDup(pair.questionBId)}
+                        aria-label={`Select duplicate question ${pair.questionBId}`}
+                        className="rounded border-slate-300"
+                      />
+                    )}
+                    <span className="font-semibold text-amber-900">
+                      {pair.reason.replace(/_/g, ' ').toUpperCase()} · Similarity{' '}
+                      <span className="font-mono-tabular">{Math.round(pair.similarity * 100)}%</span>
+                    </span>
+                  </div>
                   <span className="font-mono-tabular text-slate-500">
                     {pair.subjectId.toUpperCase()} · {pair.questionAId} ↔ {pair.questionBId}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/30 p-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <p className="font-mono-tabular text-slate-500">
-                        Question A · {pair.questionAId} ({qA?.status ?? pair.questionAStatus})
+                      <p className="font-mono-tabular text-emerald-900 font-semibold">
+                        Keep (A) · {pair.questionAId} ({qA?.status ?? pair.questionAStatus})
                       </p>
                       {renderDeleteControl(pair.questionAId, 'Question A')}
                     </div>
                     <p className="text-slate-900">{pair.questionAText}</p>
                   </div>
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/30 p-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <p className="font-mono-tabular text-slate-500">
-                        Question B · {pair.questionBId} ({qB?.status ?? pair.questionBStatus})
+                      <p className="font-mono-tabular text-amber-900 font-semibold">
+                        Duplicate (B) · {pair.questionBId} ({qB?.status ?? pair.questionBStatus})
                       </p>
                       {renderDeleteControl(pair.questionBId, 'Question B')}
                     </div>

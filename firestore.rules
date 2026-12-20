@@ -38,7 +38,7 @@ service cloud.firestore {
 
     function isBootstrappedOwner() {
       return isVerifiedUser()
-        && request.auth.token.email.lower() == 'tahirsanialhassan3@gmail.com';
+        && request.auth.token.email.lower() == 'isyakuibrahim2232@gmail.com';
     }
 
     function adminDocExists() {
@@ -498,7 +498,8 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming())
         && incoming().id == logId && incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isSuperAdmin();
     }
 
     match /system_settings/{settingId} {

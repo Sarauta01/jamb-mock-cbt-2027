@@ -15,9 +15,11 @@ import {
 import {
   addDirectMessageInStore,
   addReferenceChunkToBook,
+  BOOTSTRAPPED_OWNER_DISPLAY_NAME,
   BOOTSTRAPPED_OWNER_EMAIL,
   bulkDeleteQuestionsFromStore,
   bulkUpdateQuestionStatusInStore,
+  clearAuditLogsInStore,
   clearPracticeDataInStore,
   createGuestSessionRecord,
   createReferenceBookInStore,
@@ -141,7 +143,7 @@ async function requireAdmin(
         uid: decoded.uid,
         email,
         role: 'super_admin',
-        displayName: decoded.name || adminRec?.displayName || 'Super Administrator',
+        displayName: adminRec?.displayName || BOOTSTRAPPED_OWNER_DISPLAY_NAME,
       };
       next();
       return;
@@ -1454,6 +1456,11 @@ async function startServer() {
       return;
     }
     const cleared = clearPracticeDataInStore();
+    res.json({ cleared: true, ...cleared });
+  });
+
+  app.post('/api/admin/audit-logs/clear', requireAdmin, requireSuperAdmin, (_req, res) => {
+    const cleared = clearAuditLogsInStore();
     res.json({ cleared: true, ...cleared });
   });
 

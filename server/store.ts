@@ -64,7 +64,9 @@ import {
   stripLegacyDemoPrefix,
 } from '../src/utils/validation.ts';
 
-export const BOOTSTRAPPED_OWNER_EMAIL = 'tahirsanialhassan3@gmail.com';
+export const BOOTSTRAPPED_OWNER_EMAIL = 'isyakuibrahim2232@gmail.com';
+export const BOOTSTRAPPED_OWNER_DISPLAY_NAME = 'ISYAKU IBRAHIM TOFA';
+const LEGACY_OWNER_EMAIL = 'tahirsanialhassan3@gmail.com';
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STORE_FILE = path.resolve(DATA_DIR, 'cbt-store.json');
 
@@ -137,7 +139,7 @@ function createInitialState(): ServerDatabaseState {
     administrators: {
       [BOOTSTRAPPED_OWNER_EMAIL]: {
         email: BOOTSTRAPPED_OWNER_EMAIL,
-        displayName: 'Platform Super Administrator',
+        displayName: BOOTSTRAPPED_OWNER_DISPLAY_NAME,
         role: 'super_admin',
         isActive: true,
         createdAt: nowIso,
@@ -281,13 +283,24 @@ function loadState(): ServerDatabaseState {
           ? { ...q, stem: cleanStem, topicId: nextTopicId }
           : q;
       });
+      const mergedAdmins: Record<string, AdministratorRecord> = {
+        ...base.administrators,
+        ...(parsed.administrators ?? {}),
+      };
+      delete mergedAdmins[LEGACY_OWNER_EMAIL];
+      mergedAdmins[BOOTSTRAPPED_OWNER_EMAIL] = {
+        email: BOOTSTRAPPED_OWNER_EMAIL,
+        displayName:
+          mergedAdmins[BOOTSTRAPPED_OWNER_EMAIL]?.displayName || BOOTSTRAPPED_OWNER_DISPLAY_NAME,
+        role: 'super_admin',
+        isActive: true,
+        createdAt: mergedAdmins[BOOTSTRAPPED_OWNER_EMAIL]?.createdAt || new Date().toISOString(),
+        updatedAt: mergedAdmins[BOOTSTRAPPED_OWNER_EMAIL]?.updatedAt || new Date().toISOString(),
+      };
       return {
         ...base,
         ...parsed,
-        administrators: {
-          ...base.administrators,
-          ...(parsed.administrators ?? {}),
-        },
+        administrators: mergedAdmins,
         subjects: existingSubjects,
         topics: cleanTopics,
         departments: existingDepts,
@@ -1664,4 +1677,11 @@ export function clearPracticeDataInStore(): {
   persistState();
 
   return { clearedGuests, clearedAttempts, clearedResults, clearedAuditLogs };
+}
+
+export function clearAuditLogsInStore(): { clearedAuditLogs: number } {
+  const clearedAuditLogs = dbState.auditLogs.length;
+  dbState.auditLogs = [];
+  persistState();
+  return { clearedAuditLogs };
 }

@@ -58,6 +58,7 @@ export default function App() {
     return 'home';
   });
   const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [subjects, setSubjects] = useState<Subject[]>(SEED_SUBJECTS);
   const [departments, setDepartments] = useState<Department[]>(SEED_DEPARTMENTS);
@@ -309,13 +310,17 @@ export default function App() {
     );
   }
 
+  const hidePublicChrome = route === 'admin' && adminAuthenticated;
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      <TopNav
-        currentRoute={route}
-        onNavigate={handleNavigate}
-        platformName={systemSettings.platformName}
-      />
+      {!hidePublicChrome && (
+        <TopNav
+          currentRoute={route}
+          onNavigate={handleNavigate}
+          platformName={systemSettings.platformName}
+        />
+      )}
 
       {catalogError && (
         <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 pt-4">
@@ -373,11 +378,15 @@ export default function App() {
         )}
 
         {route === 'admin' && (
-          <AdminDashboardView onCatalogUpdated={() => void loadCatalog()} />
+          <AdminDashboardView
+            onCatalogUpdated={() => void loadCatalog()}
+            onAuthStateChange={setAdminAuthenticated}
+          />
         )}
       </div>
 
-      <footer className="border-t border-slate-200/90 bg-white py-6 mt-12 no-print">
+      {!hidePublicChrome && (
+        <footer className="border-t border-slate-200/90 bg-white py-6 mt-12 no-print">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-600">
           <p className="text-center sm:text-left">
             {systemSettings.platformName}
@@ -431,6 +440,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      )}
 
       <OfflineIndicator />
     </div>
